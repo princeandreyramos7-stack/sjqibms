@@ -117,6 +117,7 @@ function role_capabilities(): array
         'documents.process' => ['super_admin', 'secretary'],
         'documents.request.create' => ['super_admin', 'secretary'],
         'documents.templates.manage' => ['super_admin', 'secretary'],
+        'documents.types.manage' => ['super_admin'],   // add documents and set fees per copy
         // Confidential Complaints & Blotter administration. Hearing personnel assignments never grant this.
         'complaints.manage' => ['super_admin', 'secretary'],
         'announcements.manage' => ['super_admin', 'secretary', 'official', 'health_worker'],   // Health Workers: Health announcements only (includes/announcements.php)

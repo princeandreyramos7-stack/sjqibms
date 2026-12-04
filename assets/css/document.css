@@ -118,3 +118,4 @@ body.doc-page { margin: 0; background: #e9eeeb; color: var(--doc-ink); font-fami
     /* Official formats print full-bleed on their own margin-less page; a hair under 297mm avoids a blank second page. */
     .doc-sheet.is-official-format { width: 210mm; height: 296.5mm; min-height: 0; }
 }
+.docf-fields .docf-blank { height: auto; min-height: 1em; }

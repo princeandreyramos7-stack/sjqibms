@@ -50,7 +50,6 @@ if ($request !== null) security_log($auto_print ? 'document_print_opened' : 'doc
     <div class="doc-toolbar-actions">
         <a href="<?= e($back) ?>">&larr; Back</a>
         <button class="is-primary" type="button" data-print>Print (A4)</button>
-        <button type="button" disabled title="PDF download needs an approved PDF library (see the Documents database update report).">Download PDF — unavailable</button>
     </div>
 </div>
 <?php if ($is_sample): ?><p class="doc-banner"><strong>SAMPLE — NOT VALID FOR OFFICIAL ISSUANCE.</strong> This is a development-only sample template for testing A4 layout, preview and printing. Signatory placeholders stay unfilled until approved signatory records exist. Printing does not change the request status.</p><?php endif; ?>

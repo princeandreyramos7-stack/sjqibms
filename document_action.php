@@ -82,7 +82,8 @@ $transition = $transitions[$action];
 try {
     $connection->beginTransaction();
     // Lock and re-read: forged or stale submissions cannot skip or repeat a transition.
-    $lock = $connection->prepare('SELECT d.id, d.reference_code, d.status, d.document_type, d.purpose, r.status AS resident_status FROM document_requests d INNER JOIN residents r ON r.id = d.resident_id WHERE d.id = :id FOR UPDATE');
+    $fees = documents_fees_ready($connection);
+    $lock = $connection->prepare('SELECT d.id, d.resident_id, d.reference_code, d.status, d.document_type, d.purpose' . documents_fee_select($connection) . ', r.first_name, r.middle_name, r.last_name, r.suffix, r.status AS resident_status FROM document_requests d INNER JOIN residents r ON r.id = d.resident_id WHERE d.id = :id FOR UPDATE');
     $lock->execute(['id' => $request_id]);
     $request = $lock->fetch();
     if (!$request) throw new RuntimeException('This document request no longer exists.');
@@ -92,12 +93,29 @@ try {
         if (trim((string) $request['document_type']) === '' || mb_strlen(trim((string) $request['purpose'])) < 5) throw new RuntimeException('This request is missing its document type or purpose and cannot be approved. Reject it with a reason instead.');
         if ($request['resident_status'] !== 'active') throw new RuntimeException('The resident profile for this request is no longer active, so it cannot be approved.');
     }
-    if ($action === 'approve') {
+    $amount_note = '';
+    $finance_id = null;
+    if ($action === 'approve' && $fees) {
+        // The fee per copy is fixed at approval: later fee changes never alter what this resident pays.
+        $unit = documents_type_fee($connection, (string) $request['document_type']);
+        if ($unit === null) throw new RuntimeException($request['document_type'] . ' is not in the document list, so the amount to pay cannot be set. Ask the System Administrator to add it (Document Templates → Add Document), then approve again.');
+        $copies = max(1, (int) $request['copies']);
+        $request['unit_fee'] = $unit;
+        $request['amount_due'] = number_format((float) $unit * $copies, 2, '.', '');
+        $update = $connection->prepare("UPDATE document_requests SET status = 'approved', approved_at = NOW(), approved_by = :user, unit_fee = :unit, amount_due = :amount WHERE id = :id AND status = 'pending'");
+        $update->execute(['user' => current_user()['id'], 'unit' => $unit, 'amount' => $request['amount_due'], 'id' => $request_id]);
+        $amount_note = (float) $request['amount_due'] > 0 ? ' Amount to pay: ' . documents_peso($request['amount_due']) . ' (' . documents_peso($unit) . ' × ' . $copies . ').' : ' No fee (free).';
+    } elseif ($action === 'approve') {
         $update = $connection->prepare("UPDATE document_requests SET status = 'approved', approved_at = NOW(), approved_by = :user WHERE id = :id AND status = 'pending'");
         $update->execute(['user' => current_user()['id'], 'id' => $request_id]);
     } elseif ($action === 'release') {
-        $update = $connection->prepare("UPDATE document_requests SET status = 'released', released_at = NOW() WHERE id = :id AND status = 'approved'");
-        $update->execute(['id' => $request_id]);
+        // The fee is collected at release and posted automatically to Financial Management (Treasurer).
+        $finance_id = $fees ? documents_post_payment($connection, $request, $reason) : null;
+        $update = $fees
+            ? $connection->prepare("UPDATE document_requests SET status = 'released', released_at = NOW(), finance_transaction_id = :finance WHERE id = :id AND status = 'approved'")
+            : $connection->prepare("UPDATE document_requests SET status = 'released', released_at = NOW() WHERE id = :id AND status = 'approved'");
+        $update->execute(['id' => $request_id] + ($fees ? ['finance' => $finance_id] : []));
+        if ($finance_id !== null) $amount_note = ' ' . documents_peso($request['amount_due']) . ' was recorded in Financial Management for the Treasurer.';
     } else {
         $update = $connection->prepare("UPDATE document_requests SET status = 'rejected' WHERE id = :id AND status = 'pending'");
         $update->execute(['id' => $request_id]);
@@ -106,9 +124,19 @@ try {
     $details = ['reference_code' => $request['reference_code'], 'from' => $transition['from'], 'to' => $transition['to']];
     if ($action === 'reject') $details['reason'] = $reason;
     if ($action === 'release') $details['received_by'] = $reason;
+    if ($fees && $action === 'approve') $details += ['copies' => (int) $request['copies'], 'unit_fee' => $request['unit_fee'], 'amount_due' => $request['amount_due']];
+    if ($finance_id !== null) $details += ['amount_paid' => $request['amount_due'], 'finance_reference' => $request['reference_code']];
     documents_audit($connection, $request_id, $transition['audit'], $details);
+    // Tell the resident: approved (with the amount to pay), released, or rejected (with the reason).
+    $paid = $fees && isset($request['amount_due']) && $request['amount_due'] !== null && (float) $request['amount_due'] > 0;
+    [$note_title, $note_message] = match ($action) {
+        'approve' => ['Request approved: ' . $request['document_type'], $request['reference_code'] . ' was approved.' . ($paid ? ' Amount to pay: ' . documents_peso($request['amount_due']) . ', paid when you claim the document.' : ($fees ? ' No fee.' : '')) . ' You will be informed when it is ready; bring a valid ID.'],
+        'release' => ['Document released: ' . $request['document_type'], $request['reference_code'] . ' was released to ' . $reason . '.' . ($finance_id !== null ? ' Paid: ' . documents_peso($request['amount_due']) . '.' : '')],
+        default => ['Request rejected: ' . $request['document_type'], $request['reference_code'] . ' was rejected. Reason: ' . rtrim($reason, '. ') . '.'],
+    };
+    documents_notify_resident($connection, $request_id, (int) $request['resident_id'], 'document_' . $transition['message'], $note_title, $note_message);
     $connection->commit();
-    flash('document_success', 'Request ' . $request['reference_code'] . ' ' . $transition['message'] . '.');
+    flash('document_success', 'Request ' . $request['reference_code'] . ' ' . $transition['message'] . '.' . $amount_note);
 } catch (RuntimeException $exception) {
     if ($connection->inTransaction()) $connection->rollBack();
     flash('document_error', $exception->getMessage());

@@ -39,7 +39,7 @@ $count->execute($params);
 $total = (int) $count->fetchColumn();
 $total_pages = max(1, (int) ceil($total / $per_page));
 $page = max(1, min($total_pages, (int) ($_GET['page'] ?? 1)));
-$statement = $connection->prepare("SELECT d.id, d.reference_code, d.document_type, d.purpose, d.status, d.requested_at, r.first_name, r.middle_name, r.last_name, r.suffix FROM document_requests d INNER JOIN residents r ON r.id = d.resident_id$where_sql ORDER BY FIELD(d.status, 'pending', 'approved', 'released', 'rejected'), d.requested_at DESC, d.id DESC LIMIT :limit OFFSET :offset");
+$statement = $connection->prepare("SELECT d.id, d.reference_code, d.document_type, d.purpose, d.status, d.requested_at" . documents_fee_select($connection) . ", r.first_name, r.middle_name, r.last_name, r.suffix FROM document_requests d INNER JOIN residents r ON r.id = d.resident_id$where_sql ORDER BY FIELD(d.status, 'pending', 'approved', 'released', 'rejected')" . (documents_needed_ready($connection) ? ", (d.status IN ('pending', 'approved') AND d.needed_by IS NOT NULL) DESC, CASE WHEN d.status IN ('pending', 'approved') THEN d.needed_by END ASC" : '') . ", d.requested_at DESC, d.id DESC LIMIT :limit OFFSET :offset");
 foreach ($params as $key => $value) $statement->bindValue($key, $value);
 $statement->bindValue('limit', $per_page, PDO::PARAM_INT);
 $statement->bindValue('offset', ($page - 1) * $per_page, PDO::PARAM_INT);
@@ -53,10 +53,17 @@ $page_url = static fn (int $target): string => 'documents.php?' . http_build_que
 $view_url = static fn (array $record): string => 'document_view.php?id=' . $record['id'] . ($state === [] ? '' : '&return=' . rawurlencode(http_build_query($state)));
 $action_return = $state === [] ? 'list' : http_build_query($state);
 $actions = static fn (array $record): string => documents_action_buttons($connection, $record, $action_return);
+// "Barangay Clearance × 2 · ₱100.00" once copies and fees exist.
+$type_label = static function (array $record): string {
+    if (!isset($record['copies'])) return e($record['document_type']);
+    $label = e($record['document_type']) . ' <span class="activity-detail-muted">× ' . e((string) $record['copies']) . '</span>';
+    if ($record['amount_due'] !== null && $record['status'] !== 'rejected') $label .= '<br><span class="activity-detail-muted">' . ((float) $record['amount_due'] > 0 ? e(documents_peso($record['amount_due'])) . ($record['status'] === 'released' ? ' · paid' : ' · to pay') : 'Free') . '</span>';
+    return $label;
+};
 $first_shown = $total === 0 ? 0 : ($page - 1) * $per_page + 1;
 $last_shown = min($total, $page * $per_page);
 
-$render_results = static function () use ($records, $total, $first_shown, $last_shown, $total_pages, $page, $page_url, $view_url, $actions): void {
+$render_results = static function () use ($records, $total, $first_shown, $last_shown, $total_pages, $page, $page_url, $view_url, $actions, $type_label): void {
     if ($records === []): ?>
         <div class="dashboard-empty-state">No matching records found.</div>
     <?php else: ?>
@@ -69,9 +76,9 @@ $render_results = static function () use ($records, $total, $first_shown, $last_
                     <tr>
                         <td class="resident-id"><a class="activity-detail-link" href="<?= e($view_url($record)) ?>"><?= e($record['reference_code']) ?></a></td>
                         <td class="resident-name"><?= e(residents_full_name($record)) ?></td>
-                        <td><?= e($record['document_type']) ?></td>
+                        <td><?= $type_label($record) ?></td>
                         <td class="document-purpose"><?= e($record['purpose']) ?></td>
-                        <td><?= e(documents_format_datetime($record['requested_at'])) ?></td>
+                        <td><?= e(documents_format_datetime($record['requested_at'])) ?><?php if (($needed = documents_needed_badge($record['needed_by'] ?? null, $record['status'])) !== ''): ?><br><?= $needed ?><?php endif; ?></td>
                         <td><?= documents_test_release($record) !== null ? documents_test_release_badge() : documents_status_badge($record['status']) ?></td>
                         <td class="document-actions-cell"><div class="doc-action-group"><a class="btn doc-action-btn is-view" href="<?= e($view_url($record)) ?>">View Details</a><?= $actions($record) ?></div></td>
                     </tr>
@@ -83,9 +90,10 @@ $render_results = static function () use ($records, $total, $first_shown, $last_
             <?php foreach ($records as $record): ?>
                 <li class="resident-card">
                     <div class="resident-card-top"><strong><a class="activity-detail-link" href="<?= e($view_url($record)) ?>"><?= e($record['reference_code']) ?></a></strong><?= documents_test_release($record) !== null ? documents_test_release_badge() : documents_status_badge($record['status']) ?></div>
-                    <p><?= e($record['document_type']) ?> · <?= e(residents_full_name($record)) ?></p>
+                    <p><?= $type_label($record) ?> · <?= e(residents_full_name($record)) ?></p>
                     <p><?= e($record['purpose']) ?></p>
                     <p>Requested <?= e(documents_format_datetime($record['requested_at'])) ?></p>
+                    <?php if (($needed = documents_needed_badge($record['needed_by'] ?? null, $record['status'])) !== ''): ?><p><?= $needed ?></p><?php endif; ?>
                     <div class="doc-action-group"><a class="btn doc-action-btn is-view" href="<?= e($view_url($record)) ?>">View Details</a><?= $actions($record) ?></div>
                 </li>
             <?php endforeach; ?>

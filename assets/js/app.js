@@ -1070,3 +1070,93 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 });
+
+// Document request forms: each checked document shows its entries (details + copies); "Add another" adds an entry with
+// different details, × removes one. Unchecked documents are disabled (not submitted). Resident information missing
+// from the profile is shown only while a document that prints it is checked. The estimated total is fee × copies of
+// every entry; the server re-validates everything and fixes the amount at approval.
+document.addEventListener('DOMContentLoaded', () => {
+    document.querySelectorAll('[data-doc-items]').forEach((grid) => {
+        const form = grid.closest('form') || document;
+        const total = form.querySelector('[data-doc-items-total]');
+        const person = form.querySelectorAll('[data-doc-needs]');
+        const peso = (value) => '₱' + value.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const relabel = (card) => {
+            const entries = card.querySelectorAll('[data-doc-entries] > [data-doc-entry]');
+            entries.forEach((entry, n) => {
+                const label = entry.querySelector('[data-doc-entry-label]');
+                if (label) label.textContent = entries.length > 1 ? 'Entry ' + (n + 1) : 'Details';
+                const remove = entry.querySelector('[data-doc-entry-remove]');
+                if (remove) remove.hidden = entries.length < 2;
+            });
+            const add = card.querySelector('[data-doc-entry-add]');
+            if (add) add.hidden = entries.length >= parseInt(add.dataset.max || '5', 10);
+        };
+        const update = () => {
+            let sum = 0;
+            let count = 0;
+            const checkedTypes = [];
+            grid.querySelectorAll('[data-doc-item]').forEach((card) => {
+                const check = card.querySelector('[data-doc-item-check]');
+                const entries = card.querySelector('[data-doc-entries]');
+                if (entries) { entries.disabled = !check.checked; entries.hidden = !check.checked; }
+                card.classList.toggle('is-selected', check.checked);
+                if (!check.checked) return;
+                checkedTypes.push(card.dataset.docItem);
+                card.querySelectorAll('[data-doc-entries] > [data-doc-entry]').forEach((entry) => {
+                    const copies = entry.querySelector('[data-doc-item-copies]');
+                    const n = Math.min(10, Math.max(1, parseInt(copies ? copies.value : '1', 10) || 1));
+                    count += 1;
+                    sum += (parseFloat(check.dataset.fee || '0') || 0) * n;
+                });
+            });
+            person.forEach((field) => {
+                const needed = field.dataset.docNeeds.split('|').some((type) => checkedTypes.includes(type));
+                field.hidden = !needed;
+                field.querySelectorAll('input, select').forEach((input) => { input.disabled = !needed; });
+            });
+            if (total) total.textContent = count === 0 ? 'Select one or more documents.' : count + ' document' + (count === 1 ? '' : 's') + ' to request · Estimated amount to pay: ' + (sum > 0 ? peso(sum) : 'Free') + ' (confirmed when approved; paid when the documents are claimed).';
+        };
+        grid.addEventListener('click', (event) => {
+            const add = event.target.closest('[data-doc-entry-add]');
+            const remove = event.target.closest('[data-doc-entry-remove]');
+            if (add) {
+                const card = add.closest('[data-doc-item]');
+                const template = card.querySelector('[data-doc-entry-template]');
+                const used = Array.from(card.querySelectorAll('[data-doc-entries] > [data-doc-entry]')).map((entry) => {
+                    const named = entry.querySelector('[name*="[entries]["]');
+                    const match = named ? named.name.match(/\[entries\]\[(\d+)\]/) : null;
+                    return match ? parseInt(match[1], 10) : 0;
+                });
+                const next = used.length ? Math.max(...used) + 1 : 0;
+                const holder = document.createElement('div');
+                holder.innerHTML = template.innerHTML.replace(/__J__/g, String(next));
+                const entry = holder.firstElementChild;
+                template.before(entry);
+                relabel(card);
+                update();
+                const first = entry.querySelector('textarea, input');
+                if (first) first.focus();
+            } else if (remove) {
+                const card = remove.closest('[data-doc-item]');
+                remove.closest('[data-doc-entry]').remove();
+                relabel(card);
+                update();
+            }
+        });
+        grid.addEventListener('change', update);
+        grid.addEventListener('input', update);
+        grid.querySelectorAll('[data-doc-item]').forEach(relabel);
+        update();
+    });
+
+    // Generic dialog openers: <button data-open-dialog="#id">, <button data-close-dialog> inside the dialog,
+    // and <dialog data-open-on-load> to reopen it after a failed submission.
+    document.querySelectorAll('[data-open-dialog]').forEach((button) => {
+        const dialog = document.querySelector(button.dataset.openDialog);
+        if (!dialog || typeof dialog.showModal !== 'function') return;
+        button.addEventListener('click', () => { dialog.showModal(); const first = dialog.querySelector('input:not([type=hidden]), textarea'); if (first) first.focus(); });
+    });
+    document.querySelectorAll('dialog [data-close-dialog]').forEach((button) => button.addEventListener('click', () => button.closest('dialog').close()));
+    document.querySelectorAll('dialog[data-open-on-load]').forEach((dialog) => { if (typeof dialog.showModal === 'function') dialog.showModal(); });
+});
