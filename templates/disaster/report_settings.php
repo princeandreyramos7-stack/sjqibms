@@ -10,8 +10,10 @@
 //   records_title   : title of the printable DRR Records list (Export PDF).
 //   incident_title  : title of the printable Incident Report.
 //   incident_intro  : optional sentence printed under the Incident Report title; set to '' for none.
-//   signatories     : signature blocks of the Incident Report. Leave 'name' as '' to print a blank line that is signed
-//                     and filled in by hand; type a name to print it under the line. 'position' is printed below.
+//   signatories     : signature blocks of the Incident Report. Leave 'name' as '' to have it filled in automatically:
+//                     "Prepared by" = the signed-in user and position (plus the BDRRMC Chairperson from BDRRMC Settings
+//                     as a second line, when set); "Noted by" = the Punong Barangay from Officials (or BDRRMC Settings).
+//                     Type a name to always print that name instead. 'position' is printed below.
 // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 return [
     'header_lines' => ['Republic of the Philippines', 'Province of Isabela', 'Municipality of Quirino'],

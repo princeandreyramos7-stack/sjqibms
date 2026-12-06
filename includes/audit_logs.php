@@ -101,10 +101,16 @@ function audit_action_labels(): array
         'disaster_contact_updated' => 'Updated a BDRRMC member or hotline',
         'disaster_contact_archived' => 'Archived a BDRRMC member or hotline',
         'disaster_contact_restored' => 'Restored a BDRRMC member or hotline',
+        'disaster_bdrrmc_settings_updated' => 'Updated the BDRRMC settings (EO / Resolution, Chairperson)',
         'disaster_vulnerable_printed' => 'Opened the printable Vulnerable Residents list',
+        'disaster_logbook_printed' => 'Opened the printable Evacuation Logbook with evacuee names',
         'disaster_evacuee_checked_in' => 'Checked in an evacuee family',
         'disaster_evacuee_checked_out' => 'Checked out an evacuee family',
         'disaster_evacuee_removed' => 'Removed a mistaken evacuation check-in',
+        'disaster_evacuee_members_checked_out' => 'Checked out some members of an evacuee family',
+        'disaster_guest_checked_in' => 'Checked in a non-resident evacuee',
+        'disaster_guest_checked_out' => 'Checked out a non-resident evacuee',
+        'disaster_guest_removed' => 'Removed a mistaken non-resident check-in',
         'disaster_alert_issued' => 'Issued a disaster alert',
         'disaster_alert_lifted' => 'Lifted a disaster alert',
         'disaster_alert_withdrawn' => 'Withdrew a disaster alert',
@@ -161,7 +167,7 @@ function audit_categories(): array
         'health' => ['Health', "l.entity_type = 'health'"],
         'assistance' => ['Relief & Assistance', "l.entity_type = 'assistance'"],
         'finance' => ['Financial Management', "l.entity_type IN ('finance', 'finance_category', 'finance_budget', 'finance_opening')"],
-        'disaster' => ['Disaster Management', "l.entity_type IN ('disaster', 'disaster_area', 'disaster_center', 'disaster_hazard', 'disaster_contact', 'disaster_evacuation', 'disaster_alert', 'disaster_relief', 'disaster_damage')"],
+        'disaster' => ['Disaster Management', "l.entity_type IN ('disaster', 'disaster_area', 'disaster_center', 'disaster_hazard', 'disaster_contact', 'disaster_evacuation', 'disaster_evacuee_guest', 'disaster_alert', 'disaster_relief', 'disaster_damage')"],
     ];
 }
 
@@ -179,7 +185,7 @@ function audit_category_of(array $row): string
         'health' => 'Health',
         'assistance' => 'Relief & Assistance',
         'finance', 'finance_category', 'finance_budget', 'finance_opening' => 'Financial Management',
-        'disaster', 'disaster_area', 'disaster_center', 'disaster_hazard', 'disaster_contact', 'disaster_evacuation', 'disaster_alert', 'disaster_relief', 'disaster_damage' => 'Disaster Management',
+        'disaster', 'disaster_area', 'disaster_center', 'disaster_hazard', 'disaster_contact', 'disaster_evacuation', 'disaster_evacuee_guest', 'disaster_alert', 'disaster_relief', 'disaster_damage' => 'Disaster Management',
         default => 'Other',
     };
 }

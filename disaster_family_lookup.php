@@ -13,6 +13,18 @@ header('X-Content-Type-Options: nosniff');
 if (!disaster_can_manage()) { http_response_code(403); echo json_encode(['error' => 'Access denied.']); exit; }
 $connection = db();
 if (!disaster_response_ready($connection)) { echo json_encode(['results' => [], 'total' => 0, 'searching' => false, 'purok' => null]); exit; }
+// ?members=<resident id>: the active members of that resident's family, for the check-in checklist (name, age, groups).
+if (isset($_GET['members'])) {
+    $family = ctype_digit((string) $_GET['members']) ? disaster_family_for_resident($connection, (int) $_GET['members']) : null;
+    $rows = $family !== null && $family['resident']['status'] === 'active' ? disaster_family_member_rows($connection, $family) : [];
+    echo json_encode(['members' => array_map(static fn (array $member): array => [
+        'id' => (int) $member['id'],
+        'name' => residents_full_name($member),
+        'age' => disaster_age_label($member['birth_date']),
+        'groups' => array_map(static fn (string $group): array => ['key' => $group, 'label' => disaster_vulnerable_short_label($group)], $member['groups']),
+    ], $rows)], JSON_UNESCAPED_UNICODE);
+    exit;
+}
 // Optional priority group (Senior, Under 5, PWD, Solo Parent): lists only residents in that group and allows
 // purok=all to search every Purok. Without a group a Purok is required.
 $group = (string) ($_GET['group'] ?? '');

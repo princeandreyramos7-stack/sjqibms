@@ -46,7 +46,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-$rows = $connection->query('SELECT a.id, a.name, a.area_type, a.is_active, (SELECT COUNT(*) FROM drr_records d WHERE d.area_id = a.id AND d.archived_at IS NULL) AS records FROM drr_areas a ORDER BY a.is_active DESC, a.sort_order, a.name')->fetchAll();
+$rows = $connection->query('SELECT a.id, a.name, a.area_type, a.is_active, (SELECT COUNT(*) FROM drr_records d WHERE d.archived_at IS NULL AND ' . (disaster_details_ready($connection) ? 'EXISTS (SELECT 1 FROM drr_record_areas ra WHERE ra.record_id = d.id AND ra.area_id = a.id)' : 'd.area_id = a.id') . ') AS records FROM drr_areas a ORDER BY a.is_active DESC, a.sort_order, a.name')->fetchAll();
 $editing = null;
 foreach ($rows as $row) if ($edit_id && (int) $row['id'] === $edit_id && $row['area_type'] === 'place') $editing = $row;
 $name_value = $_SERVER['REQUEST_METHOD'] === 'POST' ? $name_input : (string) ($editing['name'] ?? '');

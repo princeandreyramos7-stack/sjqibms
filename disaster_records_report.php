@@ -42,15 +42,15 @@ $back = disaster_query_string(array_merge($state, ['page' => 1]));
             <p class="drp-empty">No records match the selected filters.</p>
         <?php else: ?>
             <table class="drp-table">
-                <thead><tr><th>Reference</th><th>Activity / Incident</th><th>Type</th><th>Area</th><th>Date</th><th>Status</th><th class="num">Affected (fam. / pers.)</th></tr></thead>
+                <thead><tr><th>Reference</th><th>Activity / Incident</th><th>Type</th><th>Affected Areas</th><th>Start</th><th>Status</th><th class="num">Affected (fam. / pers.)</th></tr></thead>
                 <tbody>
                 <?php foreach ($rows as $row): ?>
                     <tr>
                         <td class="nowrap"><?= e($row['reference_no']) ?></td>
-                        <td><?= e($row['title']) ?><?= $row['alert_level'] ? '<span class="drp-sub"> · ' . e(disaster_alert_levels()[$row['alert_level']] ?? '') . '</span>' : '' ?></td>
-                        <td><?= e(disaster_types()[$row['record_type']] ?? '') ?></td>
-                        <td><?= e($row['area_name']) ?></td>
-                        <td class="nowrap"><?= e(disaster_format_date($row['record_date'])) ?></td>
+                        <td><?= e($row['title']) ?><?= $row['record_type'] === 'incident' && $row['warning_level'] ? '<span class="drp-sub"> · ' . e(disaster_warning_levels()[$row['warning_level']] ?? '') . '</span>' : '' ?></td>
+                        <td><?= e(disaster_types()[$row['record_type']] ?? '') ?><?= $row['hazard_type'] ? '<span class="drp-sub"> · ' . e(disaster_record_hazards()[$row['hazard_type']] ?? '') . '</span>' : '' ?></td>
+                        <td><?= e($row['area_names']) ?></td>
+                        <td class="nowrap"><?= e(disaster_record_datetime($row['started_at'])) ?></td>
                         <td><?= e($row['archived_at'] !== null ? 'Archived' : (disaster_statuses()[$row['status']] ?? '')) ?></td>
                         <td class="num"><?= $row['record_type'] === 'incident' ? e(($row['affected_families'] ?? '—') . ' / ' . ($row['affected_persons'] ?? '—')) : '—' ?></td>
                     </tr>

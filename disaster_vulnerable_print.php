@@ -58,20 +58,19 @@ residents_audit($connection, 'disaster', 0, 'disaster_vulnerable_printed', ['row
             <p class="drp-empty">No residents match the selected filters.</p>
         <?php else: ?>
             <table class="drp-table">
-                <thead><tr><th>#</th><th>Name</th><th>Category</th><th class="num">Age</th><th>Sex</th><th>Household</th><th>Address</th><th>Contact</th></tr></thead>
+                <thead><tr><th>#</th><th>Name</th><th class="num">Age</th><th>Group(s)</th><th>Household / Address</th><th>Contact No.</th><th class="drp-write">Assistance needed</th></tr></thead>
                 <?php foreach ($groups as $purok => $group): $number = 0; ?>
                     <tbody>
-                        <tr class="drp-group"><th colspan="8"><?= e($purok) ?> <span>(<?= e((string) count($group['rows'])) ?> — <?= e(disaster_vulnerable_summary($group['counts'])) ?>)</span></th></tr>
+                        <tr class="drp-group"><th colspan="7"><?= e($purok) ?> <span>(<?= e((string) count($group['rows'])) ?> — <?= e(disaster_vulnerable_summary($group['counts'])) ?>)</span></th></tr>
                         <?php foreach ($group['rows'] as $row): ?>
                             <tr>
                                 <td class="nowrap"><?= e((string) ++$number) ?></td>
-                                <td><?= e(residents_full_name($row)) ?></td>
-                                <td><?= e(implode(', ', array_map('disaster_vulnerable_short_label', $row['vulnerable_groups']))) ?></td>
+                                <td><?= e(residents_full_name($row)) ?><span class="drp-sub"><?= e(residents_sex_labels()[$row['sex']] ?? '') ?></span></td>
                                 <td class="num"><?= e(disaster_age_label($row['birth_date'])) ?></td>
-                                <td><?= e(residents_sex_labels()[$row['sex']] ?? '—') ?></td>
-                                <td class="nowrap"><?= e($row['household_no'] ?: '—') ?></td>
-                                <td><?= e(residents_collapse($row['address'])) ?></td>
+                                <td><?= e(implode(', ', array_map('disaster_vulnerable_short_label', $row['vulnerable_groups']))) ?></td>
+                                <td><?= e($row['household_no'] ?: 'No household') ?><span class="drp-sub"><?= e(residents_collapse((string) $row['address']) ?: '—') ?></span></td>
                                 <td class="nowrap"><?= e($row['contact_number'] ?: '—') ?></td>
+                                <td class="drp-write"></td>
                             </tr>
                         <?php endforeach; ?>
                     </tbody>

@@ -21,17 +21,55 @@
         }, true);
     }
 
+    // Record form: Incident Details only for incidents; Hazard type for incidents and drills; the warning levels follow
+    // the hazard (Typhoon → wind signals, Flood / landslide → rainfall warnings, others → Advisory); Whole barangay and
+    // the single areas exclude each other. The server checks all of it again on save.
     const recordForm = document.querySelector('[data-drr-record-form]');
     if (recordForm) {
         const type = recordForm.querySelector('[data-drr-type]');
         const incident = recordForm.querySelector('[data-drr-incident]');
+        const hazardBlock = recordForm.querySelector('[data-drr-hazard-block]');
+        const hazard = recordForm.querySelector('[data-drr-record-hazard]');
+        const warning = recordForm.querySelector('[data-drr-warning]');
+        const hazardTypes = (hazardBlock?.dataset.types || '').split(',');
+        let groups = {};
+        try { groups = JSON.parse(warning?.dataset.warnings || '{}'); } catch (error) { groups = {}; }
+        const fillWarnings = () => {
+            if (!warning || !hazard) return;
+            const options = groups[hazard.value] || groups[''] || {};
+            const current = warning.value;
+            warning.querySelectorAll('option').forEach((option) => { if (option.value !== '') option.remove(); });
+            Object.entries(options).forEach(([value, label]) => warning.add(new Option(label, value)));
+            warning.value = Object.prototype.hasOwnProperty.call(options, current) ? current : '';
+        };
         const sync = () => {
             const shown = type.value === 'incident';
             incident.hidden = !shown;
             incident.querySelectorAll('input, select, textarea').forEach((input) => { input.disabled = !shown; });
+            if (hazardBlock) {
+                const needsHazard = hazardTypes.includes(type.value);
+                hazardBlock.hidden = !needsHazard;
+                hazard.disabled = !needsHazard;
+            }
         };
         type.addEventListener('change', sync);
+        if (hazard) hazard.addEventListener('change', fillWarnings);
         sync();
+
+        const areas = recordForm.querySelector('[data-drr-areas]');
+        if (areas) {
+            const boxes = [...areas.querySelectorAll('input[type="checkbox"]')];
+            const summary = areas.querySelector('[data-drr-areas-summary]');
+            const update = () => { summary.value = boxes.filter((box) => box.checked).map((box) => box.dataset.areaLabel).join(', '); };
+            areas.addEventListener('change', (event) => {
+                const box = event.target.closest('input[type="checkbox"]');
+                if (!box || !box.checked) { update(); return; }
+                if (box.hasAttribute('data-drr-whole')) boxes.forEach((other) => { if (other !== box) other.checked = false; });
+                else boxes.forEach((other) => { if (other.hasAttribute('data-drr-whole')) other.checked = false; });
+                update();
+            });
+            update();
+        }
     }
 
     // Shows a block only while a condition holds; hidden fields are disabled so they are not sent.
@@ -65,6 +103,56 @@
         const members = document.querySelector('[data-drr-family-members]');
         const group = picker.querySelector('[data-drr-family-group]');
         const allPuroks = picker.querySelector('[data-drr-all-puroks]');
+        // Check-in: the chosen family's members as a checklist (all ticked); the persons count follows the ticks.
+        const checklist = document.querySelector('[data-drr-member-checks]');
+        const memberHint = document.querySelector('[data-drr-member-hint]');
+        const memberSummary = document.querySelector('[data-drr-member-summary]');
+        const countTicked = () => {
+            if (!checklist) return;
+            const ticked = [...checklist.querySelectorAll('input[type="checkbox"]:checked')];
+            if (members) members.value = ticked.length > 0 ? String(ticked.length) : '';
+            if (memberSummary) memberSummary.value = ticked.map((box) => box.dataset.memberName).join(', ');
+        };
+        const loadMembers = async (residentId) => {
+            checklist.replaceChildren();
+            memberHint.textContent = 'Loading the family members…';
+            try {
+                const response = await fetch(`disaster_family_lookup.php?members=${encodeURIComponent(residentId)}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+                const data = response.ok ? await response.json() : { members: [] };
+                const list = Array.isArray(data.members) ? data.members : [];
+                checklist.replaceChildren(...list.map((member) => {
+                    const label = document.createElement('label');
+                    label.className = 'form-check drr-member-check';
+                    const box = document.createElement('input');
+                    box.className = 'form-check-input';
+                    box.type = 'checkbox';
+                    box.name = 'member_ids[]';
+                    box.value = String(member.id);
+                    box.checked = true;
+                    box.dataset.memberName = member.name;
+                    const text = document.createElement('span');
+                    const name = document.createElement('strong');
+                    name.textContent = member.name;
+                    const age = document.createElement('span');
+                    age.className = 'drr-muted';
+                    age.textContent = member.age ? ` ${member.age}` : '';
+                    text.append(name, age);
+                    (Array.isArray(member.groups) ? member.groups : []).forEach((group) => {
+                        const badge = document.createElement('span');
+                        badge.className = `drr-group drr-group-${group.key}`;
+                        badge.textContent = group.label;
+                        text.append(' ', badge);
+                    });
+                    label.append(box, ' ', text);
+                    return label;
+                }));
+                memberHint.textContent = list.length === 0 ? 'No active members were found for this family.' : 'Untick anyone who did not come.';
+            } catch (error) {
+                memberHint.textContent = 'The family members could not be loaded. Check the connection and choose the family again.';
+            }
+            countTicked();
+        };
+        if (checklist) { checklist.addEventListener('change', countTicked); countTicked(); }
         let timer = 0;
         let sequence = 0;
         const open = () => { if (purok.value !== '') { results.hidden = false; query.setAttribute('aria-expanded', 'true'); } };
@@ -81,7 +169,8 @@
             results.replaceChildren();
             close();
             query.value = '';
-            if (members) members.value = String(item.members || 1);
+            if (checklist) loadMembers(item.id);
+            else if (members) members.value = String(item.members || 1);
         };
         const load = async (term) => {
             if (purok.value === '') { results.replaceChildren(); close(); return; }
@@ -173,5 +262,86 @@
         };
         contactType.addEventListener('change', sync);
         sync();
+
+        // Member picker: find the member in Residents / Officials (disaster_member_lookup.php). Picking links the
+        // record and fills the name (read-only while linked) and an empty contact number. Unlink allows a typed name.
+        const memberPicker = contactForm.querySelector('[data-drr-member-picker]');
+        if (memberPicker) {
+            const nameInput = contactForm.querySelector('[data-drr-contact-name]');
+            const numberInput = contactForm.querySelector('#contact_number');
+            const residentId = memberPicker.querySelector('[data-drr-pick-resident]');
+            const personnelId = memberPicker.querySelector('[data-drr-pick-personnel]');
+            const pickSearch = memberPicker.querySelector('[data-drr-pick-search]');
+            const pickQuery = memberPicker.querySelector('[data-drr-pick-query]');
+            const pickResults = memberPicker.querySelector('[data-drr-pick-results]');
+            const pickSelected = memberPicker.querySelector('[data-drr-pick-selected]');
+            let pickTimer = 0;
+            let pickSequence = 0;
+            const pickClose = () => { pickResults.hidden = true; pickQuery.setAttribute('aria-expanded', 'false'); };
+            const pickNote = (text) => { const line = document.createElement('p'); line.className = 'case-lookup-empty'; line.textContent = text; return line; };
+            const pick = (item) => {
+                residentId.value = item.kind === 'resident' ? String(item.id) : '';
+                personnelId.value = item.kind === 'personnel' ? String(item.id) : '';
+                pickSelected.querySelector('[data-drr-pick-name]').textContent = item.name;
+                pickSelected.querySelector('[data-drr-pick-meta]').textContent = item.detail;
+                pickSelected.classList.remove('is-empty');
+                pickSelected.hidden = false;
+                pickSearch.hidden = true;
+                nameInput.value = item.name;
+                nameInput.readOnly = true;
+                if (numberInput && numberInput.value.trim() === '' && item.contact) numberInput.value = item.contact;
+                pickResults.replaceChildren();
+                pickClose();
+                pickQuery.value = '';
+            };
+            const pickLoad = async (term) => {
+                const current = ++pickSequence;
+                if (term.replace(/\s+/g, '').length < 2) { pickResults.replaceChildren(); pickClose(); return; }
+                try {
+                    const response = await fetch(`disaster_member_lookup.php?q=${encodeURIComponent(term)}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+                    const data = response.ok ? await response.json() : { results: [] };
+                    if (current !== pickSequence) return;
+                    const items = Array.isArray(data.results) ? data.results : [];
+                    pickResults.hidden = false;
+                    pickQuery.setAttribute('aria-expanded', 'true');
+                    if (items.length === 0) { pickResults.replaceChildren(pickNote('No matching resident or official. You can type the name below instead.')); return; }
+                    pickResults.replaceChildren(...items.map((item) => {
+                        const button = document.createElement('button');
+                        button.type = 'button';
+                        button.className = 'case-lookup-option';
+                        button.setAttribute('role', 'option');
+                        const name = document.createElement('strong');
+                        name.textContent = item.name;
+                        const meta = document.createElement('span');
+                        meta.textContent = item.detail;
+                        button.append(name, meta);
+                        button.addEventListener('click', () => pick(item));
+                        return button;
+                    }));
+                } catch (error) {
+                    if (current === pickSequence) { pickResults.hidden = false; pickResults.replaceChildren(pickNote('The list could not be loaded. Check the connection and try again.')); }
+                }
+            };
+            pickQuery.addEventListener('input', () => {
+                window.clearTimeout(pickTimer);
+                const term = pickQuery.value.trim();
+                pickTimer = window.setTimeout(() => pickLoad(term), 250);
+            });
+            memberPicker.querySelector('[data-drr-pick-clear]').addEventListener('click', () => {
+                residentId.value = '';
+                personnelId.value = '';
+                pickSelected.hidden = true;
+                pickSearch.hidden = false;
+                nameInput.readOnly = false;
+                nameInput.focus();
+            });
+            memberPicker.addEventListener('keydown', (event) => {
+                if (event.key === 'Escape') { pickClose(); pickQuery.focus(); }
+                if (event.key === 'ArrowDown' && event.target === pickQuery) { const first = pickResults.querySelector('.case-lookup-option'); if (first) { event.preventDefault(); first.focus(); } }
+            });
+            document.addEventListener('click', (event) => { if (!memberPicker.contains(event.target)) pickClose(); });
+            // Hotlines have no link: the toggle above disables the hidden ids, and the name must be editable.
+            contactType.addEventListener('change', () => { if (contactType.value !== 'member') nameInput.readOnly = false; else if (residentId.value || personnelId.value) nameInput.readOnly = true; });
+        }
     }
 })();
