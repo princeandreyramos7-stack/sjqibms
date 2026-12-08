@@ -26,6 +26,7 @@ $settings = disaster_report_settings();
         .drp-hotline strong { font-size: 22px; white-space: nowrap; }
         .drp-hotline small { display: block; color: #555; font-size: 13px; }
         .drp-poster h2 { margin: 26px 0 6px; font-size: 17px; }
+        .drp-poster h3 { margin: 16px 0 0; padding: 4px 4px; border-bottom: 2px solid #222; font-size: 13px; letter-spacing: .6px; text-transform: uppercase; }
     </style>
 </head>
 <body class="drp-page">
@@ -48,9 +49,10 @@ $settings = disaster_report_settings();
         <h1 class="drp-poster-title">EMERGENCY HOTLINES</h1>
         <?php if ($hotlines === []): ?>
             <p class="drp-empty">No hotlines are recorded yet. Add them in Disaster Management → BDRRMC &amp; Hotlines.</p>
-        <?php else: foreach ($hotlines as $hotline): ?>
+        <?php else: $category = null; foreach ($hotlines as $hotline): ?>
+            <?php if ($hotline['hotline_category'] !== $category): $category = $hotline['hotline_category']; ?><h3><?= e(disaster_hotline_categories()[$category] ?? 'Other') ?></h3><?php endif; ?>
             <div class="drp-hotline">
-                <span><?= e($hotline['name']) ?><small><?= e(disaster_hotline_categories()[$hotline['hotline_category']] ?? '') ?><?= $hotline['notes'] ? ' · ' . e($hotline['notes']) : '' ?></small></span>
+                <span><?= e($hotline['name']) ?><?php if ($hotline['notes']): ?><small><?= e($hotline['notes']) ?></small><?php endif; ?></span>
                 <strong><?= e($hotline['contact_number']) ?><?= $hotline['alternate_number'] ? ' / ' . e($hotline['alternate_number']) : '' ?></strong>
             </div>
         <?php endforeach; endif; ?>

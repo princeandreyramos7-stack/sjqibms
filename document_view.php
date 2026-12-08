@@ -18,6 +18,15 @@ $back = $is_staff ? 'documents.php' . (preg_match('/^[A-Za-z0-9_=&%+.\-]{1,300}$
 $released = null;
 foreach ($history as $entry) if ($entry['action'] === 'document_released') $released = $entry;
 $not_recorded = '<span class="activity-detail-muted">Not recorded</span>';
+// Fees: copies × fee per copy (fixed at approval) and the Financial Management record created at release.
+$fees_ready = documents_fees_ready($connection);
+$amount = $fees_ready ? documents_amount($connection, $request) : null;
+$batch = $fees_ready ? array_values(array_filter(documents_batch($connection, $request), static fn (array $row): bool => (int) $row['id'] !== (int) $request['id'])) : [];
+$finance_link = null;
+if ($fees_ready && !empty($request['finance_transaction_id'])) {
+    require_once __DIR__ . '/includes/finance.php';
+    $finance_link = finance_can('view') ? 'finance_view.php?id=' . (int) $request['finance_transaction_id'] : null;
+}
 // Development test release (this user's session only; the saved status is unchanged).
 $test_release = $is_staff ? documents_test_release($request) : null;
 $status_badge = $test_release !== null ? documents_test_release_badge() : documents_status_badge($request['status']);
@@ -67,15 +76,33 @@ require __DIR__ . '/layout/header.php';
                 <div><dt>Request reference</dt><dd><?= e($request['reference_code']) ?></dd></div>
                 <div><dt>Resident</dt><dd><?= $is_staff ? '<a class="activity-detail-link" href="resident_view.php?id=' . e((string) $request['resident_id']) . '">' . e(residents_full_name($request)) . '</a>' : e(residents_full_name($request)) ?></dd></div>
                 <div><dt>Document type</dt><dd><?= e($request['document_type']) ?></dd></div>
+                <?php if (!empty($request['batch_code'])): ?><div><dt>Request group</dt><dd><?= e($request['batch_code']) ?></dd></div><?php endif; ?>
                 <div><dt>Purpose</dt><dd class="resident-wrap"><?= e($request['purpose']) ?></dd></div>
+                <?php foreach (documents_details_list($request) as [$label, $text]): ?><div><dt><?= e($label) ?></dt><dd class="resident-wrap"><?= e($text) ?></dd></div><?php endforeach; ?>
                 <div><dt>Requested</dt><dd><?= e(documents_format_datetime($request['requested_at'])) ?></dd></div>
+                <?php if (!empty($request['needed_by'])): ?><div><dt>Date needed</dt><dd><?= ($needed = documents_needed_badge($request['needed_by'], $request['status'])) !== '' ? $needed : e(documents_format_date($request['needed_by'])) ?></dd></div><?php endif; ?>
                 <div><dt>Request source</dt><dd><?= $source !== null ? e($source) : $not_recorded ?></dd></div>
                 <div><dt>Current status</dt><dd><?= $status_badge ?><?= $test_release !== null ? ' <span class="activity-detail-muted">(saved status: Approved)</span>' : '' ?></dd></div>
-                <div><dt>Applicable fee</dt><dd><?= $not_recorded ?></dd></div>
-                <div><dt>Payment status</dt><dd><?= $not_recorded ?></dd></div>
-                <div><dt>Payment reference</dt><dd><?= $not_recorded ?></dd></div>
+                <?php if ($amount !== null): ?>
+                    <div><dt>Copies</dt><dd><?= e((string) $amount['copies']) ?></dd></div>
+                    <div><dt>Fee per copy</dt><dd><?= $amount['unit'] !== null ? e(documents_fee_label($amount['unit'])) : $not_recorded ?><?= !$amount['final'] && $amount['unit'] !== null ? ' <span class="activity-detail-muted">(current fee; fixed on approval)</span>' : '' ?></dd></div>
+                    <div><dt>Amount to pay</dt><dd><?php if ($request['status'] === 'rejected'): ?><span class="activity-detail-muted">None (rejected)</span><?php elseif ($amount['total'] === null): ?><?= $not_recorded ?><?php else: ?><strong><?= (float) $amount['total'] > 0 ? e(documents_peso($amount['total'])) : 'Free' ?></strong><?= $amount['final'] ? '' : ' <span class="activity-detail-muted">(estimate until approved)</span>' ?><?php endif; ?></dd></div>
+                    <div><dt>Payment status</dt><dd><?php if ($request['status'] === 'released' && (float) ($request['amount_due'] ?? 0) > 0): ?>Paid at release<?php elseif ($request['status'] === 'approved' && (float) $amount['total'] > 0): ?>To be paid when the document is claimed<?php elseif ($amount['final'] && (float) $amount['total'] <= 0): ?>No payment needed<?php elseif (!empty($amount['legacy'])): ?><span class="activity-detail-muted">No fee recorded (approved before fees were set up)</span><?php else: ?><span class="activity-detail-muted">Shown after approval</span><?php endif; ?></dd></div>
+                    <div><dt>Payment record</dt><dd><?php if (!empty($request['finance_transaction_id'])): ?><?= $finance_link !== null ? '<a class="activity-detail-link" href="' . e($finance_link) . '">' . e($request['reference_code']) . '</a>' : e($request['reference_code']) ?> <span class="activity-detail-muted">(Financial Management)</span><?php else: ?><?= $not_recorded ?><?php endif; ?></dd></div>
+                <?php else: ?>
+                    <div><dt>Applicable fee</dt><dd><?= $not_recorded ?></dd></div>
+                    <div><dt>Payment status</dt><dd><?= $not_recorded ?></dd></div>
+                <?php endif; ?>
             </dl>
-            <p class="document-info-note">Fees and payments can be recorded after the Documents database update and the barangay's official fee schedule are approved.</p>
+            <?php if ($amount === null): ?><p class="document-info-note">Fees and copies need the database update (database/migrations/20261204_document_types_fees.sql).</p><?php elseif ($request['status'] === 'approved' && (float) $amount['total'] > 0 && $is_staff): ?><p class="document-info-note">Collect <?= e(documents_peso($amount['total'])) ?> when releasing. The payment is recorded automatically in Financial Management for the Treasurer.</p><?php endif; ?>
+            <?php if ($batch !== []): ?>
+                <h3 class="resident-subheading">Requested together with</h3>
+                <ul class="document-request-list is-compact">
+                    <?php foreach ($batch as $other): ?>
+                        <li><div class="document-request-top"><strong><a class="activity-detail-link" href="document_view.php?id=<?= e((string) $other['id']) ?>"><?= e($other['document_type']) ?></a> <span class="activity-detail-muted">× <?= e((string) $other['copies']) ?></span></strong><?= documents_status_badge($other['status']) ?></div><span class="document-request-ref"><?= e($other['reference_code']) ?><?= $other['amount_due'] !== null && $other['status'] !== 'rejected' ? ' · ' . ((float) $other['amount_due'] > 0 ? e(documents_peso($other['amount_due'])) : 'Free') : '' ?></span></li>
+                    <?php endforeach; ?>
+                </ul>
+            <?php endif; ?>
         </section>
 
         <section class="dashboard-panel document-info-panel">
@@ -127,7 +154,7 @@ require __DIR__ . '/layout/header.php';
             </div>
         </div>
         <?php if ($official === null): ?>
-            <p class="document-preview-note" id="print-unavailable">No approved template exists for <?= e($request['document_type']) ?> yet, so a development sample layout is shown. Print Document and Download PDF become available once an approved template is configured.</p>
+            <p class="document-preview-note" id="print-unavailable">No approved template exists for <?= e($request['document_type']) ?> yet, so a development sample layout is shown. Print Document becomes available once an approved template is configured.</p>
         <?php endif; ?>
         <?php if ($rendered !== null): ?>
             <div class="document-viewer" id="document-viewer" data-doc-viewer>
@@ -138,9 +165,7 @@ require __DIR__ . '/layout/header.php';
                         <button class="btn btn-light btn-sm" type="button" data-doc-zoom="in" aria-label="Zoom in">+</button>
                         <button class="btn btn-light btn-sm" type="button" data-doc-zoom="fit">Fit to Screen</button>
                     </div>
-                    <button class="btn btn-light btn-sm" type="button" disabled aria-describedby="pdf-unavailable">Download PDF</button>
                 </div>
-                <p class="document-viewer-note" id="pdf-unavailable">PDF download is unavailable: <?= $official === null ? 'it requires an approved template and ' : '' ?>a PDF library has not been approved or installed.</p>
                 <div class="document-viewer-stage" data-doc-stage>
                     <article class="doc-sheet<?= $official === null ? ' is-sample' : $sheet_class ?>" data-doc-sheet><?= $rendered ?></article>
                 </div>

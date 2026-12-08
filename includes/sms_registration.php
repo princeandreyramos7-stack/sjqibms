@@ -299,7 +299,9 @@ function sms_reg_request_otp(PDO $connection, array $input): array
         throw $exception;
     }
 
-    $sent = sms_gateway_send([$mobile], 'Your ' . BARANGAY_NAME . ' verification code is ' . $code . '. It is valid for 5 minutes. Do not share this code with anyone.');
+    // Wording tested on 2026-12-06: telcos dropped "...verification code is ... Do not share this code with anyone." (on
+    // both the regular and the OTP route), while this text arrived. Keep it plain if it is ever reworded.
+    $sent = sms_gateway_send([$mobile], BARANGAY_NAME . ': ' . $code . ' ang iyong code para sa pag-register sa Resident Portal. Valid ito ng 5 minuto.');
     if (!$sent) return ['ok' => false, 'message' => 'The OTP could not be sent right now. Please try again later or register at the Barangay Hall.'];
     $_SESSION['sms_reg'] = ['mobile' => $mobile, 'token' => $token, 'verified' => false];
     $result = ['ok' => true, 'message' => 'An OTP has been sent to your number.', 'cooldown' => SMS_OTP_COOLDOWN, 'expires_in' => SMS_OTP_TTL, 'masked' => sms_reg_mask($mobile)];

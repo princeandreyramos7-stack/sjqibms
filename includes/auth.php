@@ -43,8 +43,45 @@ function require_auth(): void
         flash('error', 'Please sign in to continue.');
         redirect('login.php');
     }
+    account_active_guard();
     role_page_guard();
     password_change_guard();
+}
+
+// Whether the signed-in account is still Active in the database, read once per request. A sign-in only starts for an
+// Active account, but the account can be suspended afterwards (User Management, or a resident becoming Moved, Deceased or
+// Inactive in Change Status): this makes that take effect on the very next page instead of when the session ends.
+// If the database cannot be read the request goes on as before, so a database problem never signs everyone out.
+function account_still_active(): bool
+{
+    static $active = null;
+    if ($active !== null) return $active;
+    $user = current_user();
+    if ($user === null) return $active = false;
+    try {
+        require_once __DIR__ . '/../config/database.php';
+        $statement = db()->prepare('SELECT status FROM users WHERE id = :id LIMIT 1');
+        $statement->execute(['id' => (int) $user['id']]);
+        $status = $statement->fetchColumn();
+    } catch (Throwable) {
+        return $active = true;
+    }
+    return $active = $status === 'active';
+}
+
+// Signs out an account that is no longer Active (suspended, or removed) and says why on the sign-in page. Residents go
+// to the Resident Portal sign-in, which shows the message; staff go to the public website like logout.php does.
+function account_active_guard(): void
+{
+    if (account_still_active()) return;
+    $user = current_user();
+    $role = (string) ($user['role'] ?? '');
+    security_log('auth_session_ended', (int) ($user['id'] ?? 0) ?: null, ['role' => $role, 'reason' => 'account_not_active']);
+    logout_user();
+    // A fresh session (new id, so its cookie is sent again) carries the message to the sign-in page.
+    if (session_status() !== PHP_SESSION_ACTIVE) { session_id(session_create_id() ?: bin2hex(random_bytes(16))); session_start(); }
+    flash('error', 'Your account is no longer active, so you were signed out. Please contact the barangay office.');
+    redirect($role === 'resident' ? 'login.php?portal=resident' : 'index.php');
 }
 
 // A password set by the System Administrator or staff must be replaced by the account holder before anything else:

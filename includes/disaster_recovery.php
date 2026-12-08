@@ -218,14 +218,101 @@ function disaster_relief_unserved(PDO $connection, int $incident_id): array
 
 // ── Damage assessment ──────────────────────────────────────────────────────────
 
-function disaster_damage_fields(): array
+// Damage v2 (migration 20261206_drr_damage_details): rice / corn hectares and values, other crops, livestock, costs for
+// roads, bridges and public facilities, and families affected. Before it, the old free-text form is kept.
+function disaster_damage_v2_ready(PDO $connection): bool
 {
+    static $ready = null;
+    if ($ready === null) {
+        $ready = (int) $connection->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'drr_damage_assessments' AND COLUMN_NAME IN ('families_affected', 'rice_ha_affected', 'rice_ha_damaged', 'rice_value', 'corn_ha_affected', 'corn_ha_damaged', 'corn_value', 'other_crops', 'other_crops_value', 'livestock_heads', 'livestock_value', 'roads_cost', 'bridges_cost', 'public_facilities_cost')")->fetchColumn() === 14;
+    }
+    return $ready;
+}
+
+function disaster_damage_fields(?PDO $connection = null): array
+{
+    if ($connection !== null && disaster_damage_v2_ready($connection)) {
+        return ['incident_id', 'area_id', 'assessed_on', 'families_affected', 'houses_partial', 'houses_total',
+            'rice_ha_affected', 'rice_ha_damaged', 'rice_value', 'corn_ha_affected', 'corn_ha_damaged', 'corn_value', 'other_crops', 'other_crops_value',
+            'livestock_heads', 'livestock_value', 'roads', 'roads_cost', 'bridges', 'bridges_cost', 'public_facilities', 'public_facilities_cost', 'notes'];
+    }
     return ['incident_id', 'area_id', 'assessed_on', 'houses_partial', 'houses_total', 'roads', 'bridges', 'crops', 'public_facilities', 'notes'];
 }
 
+// Described damage (text). With v2, crops have their own fields and each of these has an estimated cost (<field>_cost).
 function disaster_damage_other_fields(): array
 {
+    if (disaster_damage_v2_ready(db())) return ['roads' => 'Roads', 'bridges' => 'Bridges', 'public_facilities' => 'Public facilities'];
     return ['roads' => 'Roads', 'bridges' => 'Bridges', 'crops' => 'Crops', 'public_facilities' => 'Public facilities'];
+}
+
+// Crops measured in hectares: affected, totally damaged (part of the affected), and estimated value.
+function disaster_damage_crops(): array
+{
+    return ['rice' => 'Rice', 'corn' => 'Corn'];
+}
+
+// Peso amount with the sign and thousands separators: ₱1,234,500.00
+function disaster_peso(mixed $value): string
+{
+    return '₱' . number_format((float) $value, 2);
+}
+
+// Hectares without trailing zeros: 4 ha, 2.5 ha, 0.25 ha
+function disaster_hectares(mixed $value): string
+{
+    $text = number_format((float) $value, 2);
+    return (str_contains($text, '.') ? rtrim(rtrim($text, '0'), '.') : $text) . ' ha';
+}
+
+// Total estimated damage (₱) of an assessment, and its hectares affected (rice + corn).
+function disaster_damage_value(array $row): float
+{
+    $total = 0.0;
+    foreach (['rice_value', 'corn_value', 'other_crops_value', 'livestock_value', 'roads_cost', 'bridges_cost', 'public_facilities_cost'] as $field) $total += (float) ($row[$field] ?? 0);
+    return $total;
+}
+
+function disaster_damage_hectares(array $row): float
+{
+    return (float) ($row['rice_ha_affected'] ?? 0) + (float) ($row['corn_ha_affected'] ?? 0);
+}
+
+// The damage of an assessment besides houses, as short lines: "Rice: 4 ha affected, 2 ha totally damaged · ₱120,000.00".
+function disaster_damage_lines(array $row): array
+{
+    $lines = [];
+    if (!array_key_exists('rice_value', $row)) {
+        foreach (disaster_damage_other_fields() as $field => $label) if (!empty($row[$field])) $lines[] = $label . ': ' . $row[$field];
+        return $lines;
+    }
+    foreach (disaster_damage_crops() as $crop => $label) {
+        $affected = (float) $row[$crop . '_ha_affected'];
+        $damaged = (float) $row[$crop . '_ha_damaged'];
+        $value = (float) $row[$crop . '_value'];
+        if ($affected <= 0 && $damaged <= 0 && $value <= 0) continue;
+        $parts = [];
+        if ($affected > 0) $parts[] = disaster_hectares($affected) . ' affected';
+        if ($damaged > 0) $parts[] = disaster_hectares($damaged) . ' totally damaged';
+        $lines[] = $label . ': ' . implode(', ', $parts) . ($value > 0 ? ($parts === [] ? '' : ' · ') . disaster_peso($value) : '');
+    }
+    $pairs = ['Other crops' => [(string) $row['other_crops'], (float) $row['other_crops_value']]];
+    $pairs['Livestock / poultry'] = [(int) $row['livestock_heads'] > 0 ? number_format((int) $row['livestock_heads']) . ' head' . ((int) $row['livestock_heads'] === 1 ? '' : 's') . ' lost' : '', (float) $row['livestock_value']];
+    foreach (disaster_damage_other_fields() as $field => $label) $pairs[$label] = [(string) $row[$field], (float) $row[$field . '_cost']];
+    foreach ($pairs as $label => [$text, $value]) {
+        if ($text === '' && $value <= 0) continue;
+        $lines[] = $label . ': ' . $text . ($value > 0 ? ($text === '' ? '' : ' · ') . disaster_peso($value) : '');
+    }
+    return $lines;
+}
+
+// A number typed in the form: blank = 0; commas, spaces and ₱ are ignored; up to 2 decimals. Null when invalid.
+function disaster_decimal_input(mixed $raw, float $max): ?string
+{
+    $text = str_replace([',', ' ', '₱'], '', trim((string) $raw));
+    if ($text === '') return '0.00';
+    if (!preg_match('/^\d+(\.\d{1,2})?$/', $text) || (float) $text > $max) return null;
+    return number_format((float) $text, 2, '.', '');
 }
 
 function disaster_damage_find(PDO $connection, int $id, bool $lock = false): ?array
@@ -247,6 +334,34 @@ function disaster_damage_validate(PDO $connection, array $input, ?array $existin
     ];
     foreach (array_keys(disaster_damage_other_fields()) as $field) $values[$field] = residents_collapse($input[$field] ?? '');
     $errors = [];
+    $v2 = disaster_damage_v2_ready($connection);
+    if ($v2) {
+        // Counts (whole numbers), hectares (2 decimals, up to 10,000 ha) and pesos (2 decimals, up to ₱999,999,999.99).
+        foreach (['families_affected' => ['families affected', 100000], 'livestock_heads' => ['livestock / poultry lost (heads)', 1000000]] as $field => [$noun, $max]) {
+            $raw = trim((string) ($input[$field] ?? ''));
+            $number = filter_var($raw === '' ? '0' : str_replace(',', '', $raw), FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => $max]]);
+            $values[$field] = $number === false ? $raw : $number;
+            if ($number === false) $errors[$field] = 'Enter the number of ' . $noun . ' (0 to ' . number_format($max) . ').';
+        }
+        $hectares = [];
+        foreach (disaster_damage_crops() as $crop => $label) { $hectares[$crop . '_ha_affected'] = $label . ' hectares affected'; $hectares[$crop . '_ha_damaged'] = $label . ' hectares totally damaged'; }
+        foreach ($hectares as $field => $label) {
+            $number = disaster_decimal_input($input[$field] ?? '', 10000);
+            $values[$field] = $number ?? trim((string) ($input[$field] ?? ''));
+            if ($number === null) $errors[$field] = $label . ': enter 0 to 10,000 hectares, up to 2 decimals.';
+        }
+        foreach (disaster_damage_crops() as $crop => $label) {
+            if (!isset($errors[$crop . '_ha_affected']) && !isset($errors[$crop . '_ha_damaged']) && (float) $values[$crop . '_ha_damaged'] > (float) $values[$crop . '_ha_affected']) $errors[$crop . '_ha_damaged'] = 'Totally damaged hectares cannot be more than the hectares affected.';
+        }
+        foreach (['rice_value' => 'Rice', 'corn_value' => 'Corn', 'other_crops_value' => 'Other crops', 'livestock_value' => 'Livestock / poultry', 'roads_cost' => 'Roads', 'bridges_cost' => 'Bridges', 'public_facilities_cost' => 'Public facilities'] as $field => $label) {
+            $number = disaster_decimal_input($input[$field] ?? '', 999999999.99);
+            $values[$field] = $number ?? trim((string) ($input[$field] ?? ''));
+            if ($number === null) $errors[$field] = $label . ': enter an amount in pesos (for example 15000 or 15,000.50).';
+        }
+        $values['other_crops'] = residents_collapse($input['other_crops'] ?? '');
+        if (mb_strlen($values['other_crops']) > 255) $errors['other_crops'] = 'Other crops: keep it to 255 characters.';
+        elseif ($values['other_crops'] === '' && !isset($errors['other_crops_value']) && (float) $values['other_crops_value'] > 0) $errors['other_crops'] = 'Name the other crops (for example vegetables, banana) for the value entered.';
+    }
     $incident_id = filter_var($values['incident_id'], FILTER_VALIDATE_INT);
     $allowed = array_map(static fn (array $i): int => (int) $i['id'], disaster_recovery_incidents($connection, isset($existing['incident_id']) ? (int) $existing['incident_id'] : null));
     if (!$incident_id || !in_array($incident_id, $allowed, true)) $errors['incident_id'] = 'Select an incident.';
@@ -270,7 +385,7 @@ function disaster_damage_validate(PDO $connection, array $input, ?array $existin
         $statement->execute(['incident' => $values['incident_id'], 'area' => $values['area_id'], 'id' => (int) ($existing['id'] ?? 0)]);
         if ((int) $statement->fetchColumn() > 0) $errors['area_id'] = 'This area already has an assessment for this incident. Edit that one instead.';
     }
-    foreach (['roads', 'bridges', 'crops', 'public_facilities', 'notes'] as $nullable) if ($values[$nullable] === '') $values[$nullable] = null;
+    foreach (['roads', 'bridges', 'crops', 'public_facilities', 'other_crops', 'notes'] as $nullable) if (array_key_exists($nullable, $values) && $values[$nullable] === '') $values[$nullable] = null;
     return ['values' => $values, 'errors' => $errors];
 }
 
@@ -314,10 +429,10 @@ function disaster_photo_path(?string $filename): ?string
 // Cards on the Records page. Families Served counts distinct families given relief for incidents that are still active.
 function disaster_summary_counts(PDO $connection): array
 {
-    $counts = ['incidents' => (int) $connection->query("SELECT COUNT(*) FROM drr_records WHERE record_type = 'incident' AND archived_at IS NULL AND status IN ('planned', 'ongoing', 'monitoring')")->fetchColumn(), 'centers' => null, 'evacuees' => null, 'served' => null];
+    $counts = ['incidents' => (int) $connection->query("SELECT COUNT(*) FROM drr_records WHERE record_type = 'incident' AND archived_at IS NULL AND status IN ('planned', 'monitoring', 'ongoing', 'recovery')")->fetchColumn(), 'centers' => null, 'evacuees' => null, 'served' => null];
     if (disaster_prep_ready($connection)) $counts['centers'] = (int) $connection->query("SELECT COUNT(*) FROM drr_evacuation_centers WHERE archived_at IS NULL AND status IN ('open', 'full')")->fetchColumn();
-    if (disaster_response_ready($connection)) $counts['evacuees'] = (int) $connection->query('SELECT COALESCE(SUM(family_members), 0) FROM drr_evacuations WHERE departed_at IS NULL AND archived_at IS NULL')->fetchColumn();
-    if (disaster_assistance_ready($connection)) $counts['served'] = (int) $connection->query("SELECT COUNT(DISTINCT CONCAT(IF(a.household_id IS NULL, 'r', 'h'), COALESCE(a.household_id, a.resident_id))) FROM assistance_distributions a INNER JOIN drr_records d ON d.id = a.incident_id WHERE a.status = 'given' AND d.archived_at IS NULL AND d.status IN ('planned', 'ongoing', 'monitoring')")->fetchColumn();
+    if (disaster_response_ready($connection)) $counts['evacuees'] = array_sum(array_column(disaster_center_occupancy($connection), 'persons'));   // families still in centers + non-residents
+    if (disaster_assistance_ready($connection)) $counts['served'] = (int) $connection->query("SELECT COUNT(DISTINCT CONCAT(IF(a.household_id IS NULL, 'r', 'h'), COALESCE(a.household_id, a.resident_id))) FROM assistance_distributions a INNER JOIN drr_records d ON d.id = a.incident_id WHERE a.status = 'given' AND d.archived_at IS NULL AND d.status IN ('planned', 'monitoring', 'ongoing', 'recovery')")->fetchColumn();
     return $counts;
 }
 
@@ -331,10 +446,72 @@ function disaster_assistance_ready(PDO $connection): bool
 }
 
 // Everything the printable Incident Report needs, read from the module's tables.
+// Evacuees of an incident by vulnerable group, from the members ticked at check-in (Task 5): each resident counted once
+// per group, however many times checked in. 'tracked' = residents recorded one by one; 'untracked' = older check-ins
+// with only a number of persons (their members cannot be grouped). "Priority" keeps its rule: counts only, and the
+// reason is named only to Health Workers (disaster_vulnerable_short_label).
+function disaster_evacuee_group_counts(PDO $connection, int $incident_id): array
+{
+    $result = ['tracked' => 0, 'untracked' => 0, 'groups' => array_fill_keys(array_keys(disaster_vulnerable_groups()), 0)];
+    if (!disaster_members_ready($connection)) return $result;
+    [$keys, $flags] = disaster_group_flags_sql($connection);
+    $statement = $connection->prepare("SELECT r.id, $flags FROM residents r WHERE r.id IN (SELECT m.resident_id FROM drr_evacuee_members m INNER JOIN drr_evacuations e ON e.id = m.evacuation_id WHERE e.incident_id = :incident AND e.archived_at IS NULL)");
+    $statement->execute(['incident' => $incident_id]);
+    foreach ($statement->fetchAll() as $row) {
+        $result['tracked']++;
+        foreach (disaster_row_groups($row, $keys) as $group) $result['groups'][$group]++;
+    }
+    $statement = $connection->prepare('SELECT COUNT(*) FROM drr_evacuations e WHERE e.incident_id = :incident AND e.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM drr_evacuee_members m WHERE m.evacuation_id = e.id)');
+    $statement->execute(['incident' => $incident_id]);
+    $result['untracked'] = (int) $statement->fetchColumn();
+    return $result;
+}
+
+// Damage of an incident by type, for the report's grand total: rice and corn (hectares and ₱), other crops, livestock,
+// roads, bridges and public facilities (₱). Needs migration 20261206_drr_damage_details.
+function disaster_damage_by_type(array $rows): array
+{
+    $sum = static fn (string $field): float => array_sum(array_map(static fn (array $row): float => (float) ($row[$field] ?? 0), $rows));
+    $types = [];
+    foreach (disaster_damage_crops() as $crop => $label) $types[] = ['label' => $label, 'detail' => disaster_hectares($sum($crop . '_ha_affected')) . ' affected, ' . disaster_hectares($sum($crop . '_ha_damaged')) . ' totally damaged', 'value' => $sum($crop . '_value')];
+    $others = array_values(array_filter(array_map(static fn (array $row): string => trim((string) ($row['other_crops'] ?? '')), $rows)));
+    $types[] = ['label' => 'Other crops', 'detail' => implode('; ', $others), 'value' => $sum('other_crops_value')];
+    $heads = (int) $sum('livestock_heads');
+    $types[] = ['label' => 'Livestock / poultry', 'detail' => $heads > 0 ? number_format($heads) . ' head' . ($heads === 1 ? '' : 's') . ' lost' : '', 'value' => $sum('livestock_value')];
+    foreach (disaster_damage_other_fields() as $field => $label) $types[] = ['label' => $label, 'detail' => '', 'value' => $sum($field . '_cost')];
+    return $types;
+}
+
+// Names for the Incident Report signature blocks. Prepared by: the signed-in user (position from Officials, else the
+// account role), with the BDRRMC Chairperson (BDRRMC Settings) as a second line when set. Noted by: the Punong Barangay
+// from Officials, else the Chairperson in BDRRMC Settings, else the active Punong Barangay account.
+function disaster_report_signers(PDO $connection): array
+{
+    require_once __DIR__ . '/accounts.php';
+    $user = current_user() ?? [];
+    $statement = $connection->prepare("SELECT u.name, u.role, p.full_name, p.position FROM users u LEFT JOIN barangay_personnel p ON p.user_id = u.id AND p.status <> 'inactive' WHERE u.id = :id LIMIT 1");
+    $statement->execute(['id' => (int) ($user['id'] ?? 0)]);
+    $row = $statement->fetch() ?: ['name' => $user['name'] ?? '', 'role' => $user['role'] ?? '', 'full_name' => null, 'position' => null];
+    $settings = disaster_bdrrmc_settings($connection);
+    $noted = disaster_punong_barangay($connection);
+    if ($noted === '') $noted = $settings['bdrrmc_chairperson'];
+    if ($noted === '') $noted = (string) ($connection->query("SELECT name FROM users WHERE role = 'punong_barangay' AND status = 'active' ORDER BY id LIMIT 1")->fetchColumn() ?: '');
+    return [
+        'prepared' => ['name' => (string) ($row['full_name'] ?: $row['name']), 'position' => (string) ($row['position'] ?: accounts_role_label((string) $row['role']))],
+        'chair' => $settings['bdrrmc_chairperson'],
+        'noted' => $noted,
+    ];
+}
+
 function disaster_incident_report_data(PDO $connection, int $incident_id): array
 {
-    $evacuees = $connection->prepare("SELECT c.name, c.capacity, COUNT(*) AS families, SUM(e.family_members) AS persons, SUM(e.departed_at IS NULL) AS families_now, SUM(IF(e.departed_at IS NULL, e.family_members, 0)) AS persons_now FROM drr_evacuations e INNER JOIN drr_evacuation_centers c ON c.id = e.center_id WHERE e.incident_id = :incident AND e.archived_at IS NULL GROUP BY c.id, c.name, c.capacity ORDER BY c.name");
-    $evacuees->execute(['incident' => $incident_id]);
+    // Per center: families (check-ins) and persons, in total and still there now; non-resident evacuees count as persons
+    // (1 + companions), and members who already left are not counted as still there.
+    $guests = disaster_members_ready($connection) ? ' UNION ALL SELECT g.center_id, 0, 1 + g.companions, 0, IF(g.departed_at IS NULL, 1 + g.companions, 0) FROM drr_evacuee_guests g WHERE g.incident_id = :incident_guests AND g.archived_at IS NULL' : '';
+    $evacuees = $connection->prepare('SELECT c.name, c.capacity, SUM(x.families) AS families, SUM(x.persons) AS persons, SUM(x.families_now) AS families_now, SUM(x.persons_now) AS persons_now FROM ('
+        . 'SELECT e.center_id, 1 AS families, e.family_members AS persons, e.departed_at IS NULL AS families_now, IF(e.departed_at IS NULL, ' . disaster_evac_persons_sql($connection, 'e') . ', 0) AS persons_now FROM drr_evacuations e WHERE e.incident_id = :incident AND e.archived_at IS NULL'
+        . $guests . ') x INNER JOIN drr_evacuation_centers c ON c.id = x.center_id GROUP BY c.id, c.name, c.capacity ORDER BY c.name');
+    $evacuees->execute(['incident' => $incident_id] + ($guests !== '' ? ['incident_guests' => $incident_id] : []));
     $relief = [];
     $cash = ['entries' => 0, 'total' => 0];
     $served = 0;

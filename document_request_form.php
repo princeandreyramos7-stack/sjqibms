@@ -10,7 +10,14 @@ $search = residents_collapse((string) ($_GET['q'] ?? ''));
 if (mb_strlen($search) > 100) $search = mb_substr($search, 0, 100);
 $search_ready = mb_strlen(preg_replace('/\s+/u', '', $search) ?? '') >= 2;
 $selected_id = filter_var($_POST['resident_id'] ?? $_GET['resident'] ?? null, FILTER_VALIDATE_INT) ?: null;
-$values = ['document_type' => (string) ($_POST['document_type'] ?? $_GET['type'] ?? ''), 'purpose' => (string) ($_POST['purpose'] ?? '')];
+// Selected documents with their entries (details + copies). ?type= preselects one (template shortcut, or a document just added).
+$preselect = (string) ($_GET['type'] ?? '');
+$picker_state = documents_picker_state($preselect);
+$values = ['document_type' => $preselect];
+$needed_value = trim((string) ($_POST['needed_by'] ?? ''));
+$can_add_type = documents_can_manage_types() && documents_fees_ready($connection);
+$type_draft = $_SESSION['document_type_draft'] ?? null;
+unset($_SESSION['document_type_draft']);
 $errors = [];
 $form_error = null;
 $open_request = null;
@@ -23,21 +30,35 @@ if ($template_id && ($template === null || !array_key_exists($template['document
     $template = null;
     $template_id = null;
 }
-if ($template !== null && $_SERVER['REQUEST_METHOD'] !== 'POST') $values['document_type'] = $template['document_type'];
+if ($template !== null && $_SERVER['REQUEST_METHOD'] !== 'POST') { $values['document_type'] = $template['document_type']; $picker_state = documents_picker_state($template['document_type']); }
+
+// Selected resident (re-read from the database; only active profiles can be requested for). Loaded before validation:
+// civil status / years of residency are asked only when this profile lacks them.
+$selected = null;
+if ($selected_id) {
+    $statement = $connection->prepare('SELECT id, first_name, middle_name, last_name, suffix, birth_date, purok, status, civil_status' . (residents_residency_ready($connection) ? ', residency_start_year' : '') . ' FROM residents WHERE id = :id');
+    $statement->execute(['id' => $selected_id]);
+    $selected = $statement->fetch() ?: null;
+    if ($selected === null) $form_error ??= 'The selected resident profile no longer exists.';
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $validated = documents_validate_request($_POST);
-    $values = $validated['values'];
-    $errors = $validated['errors'];
-    if ($template !== null && $values['document_type'] !== $template['document_type']) $errors['document_type'] = 'The document type must match the selected template (' . $template['document_type'] . ').';
+    $picked = documents_validate_items($connection, $_POST, $selected);
+    $items = $picked['items'];
+    $picker_state = $picked['state'];
+    $errors = $picked['errors'];
+    [$needed_by, $needed_error] = documents_validate_needed_by($_POST);
+    if ($needed_error !== null) $errors['needed_by'] = $needed_error;
+    if ($template !== null && !in_array($template['document_type'], array_column($items, 'type'), true)) $errors['items'] = 'Include ' . $template['document_type'] . ' (the selected template) in the request.';
     if (!verify_csrf_token($_POST['csrf_token'] ?? null)) $form_error = 'Your session expired. Please review the form and submit again.';
     elseif (!$selected_id) $errors['resident'] = 'Select an existing resident.';
     if ($form_error === null && $errors === []) {
         try {
             // Same centralized creation as online requests; staff-created requests start as Pending and are never auto-approved.
-            $created = documents_create_request($connection, $selected_id, $values['document_type'], $values['purpose'], 'staff');
-            flash('document_success', 'Request ' . $created['reference'] . ' created for the resident. It is now Pending Review.');
-            redirect('document_view.php?id=' . $created['id']);
+            $created = documents_create_batch($connection, $selected_id, $items, 'staff', 10, $needed_by);
+            $count = count($created['ids']);
+            flash('document_success', $count === 1 ? 'Request ' . $created['references'][0] . ' created for the resident. It is now Pending Review.' : $count . ' document requests created for the resident (' . implode(', ', $created['references']) . '). They are now Pending Review.');
+            redirect('document_view.php?id=' . $created['ids'][0]);
         } catch (DocumentOpenRequestException $exception) {
             // The resident already has this document open: link straight to it so staff can release (or reject) it.
             $form_error = $exception->getMessage();
@@ -50,14 +71,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// Selected resident (re-read from the database; only active profiles can be requested for).
-$selected = null;
-if ($selected_id) {
-    $statement = $connection->prepare('SELECT id, first_name, middle_name, last_name, suffix, birth_date, purok, status FROM residents WHERE id = :id');
-    $statement->execute(['id' => $selected_id]);
-    $selected = $statement->fetch() ?: null;
-    if ($selected === null) $form_error ??= 'The selected resident profile no longer exists.';
-}
 
 // Resident lookup: minimum identifying fields only.
 $results = [];
@@ -67,7 +80,7 @@ if ($search_ready) {
     $lookup->execute(['a' => $like, 'b' => $like, 'c' => $like]);
     $results = $lookup->fetchAll();
 }
-$type_param = ($values['document_type'] !== '' ? '&type=' . rawurlencode($values['document_type']) : '') . ($template_id ? '&template=' . $template_id : '');
+$type_param = ($values['document_type'] !== '' && $template_id === null ? '&type=' . rawurlencode($values['document_type']) : '') . ($template_id ? '&template=' . $template_id : '');
 $render_results = static function () use ($search, $search_ready, $results, $type_param, $selected_id): void {
     if ($search !== '' && !$search_ready): ?>
         <p class="resident-static">Type at least 2 characters to search.</p>
@@ -100,6 +113,8 @@ require __DIR__ . '/layout/header.php';
 <section class="dashboard-panel resident-form-panel">
     <a class="announcement-back" href="documents.php" data-form-confirm="custom" data-dialog-heading="Leave this request?" data-dialog-message="The request has not been submitted. Any information you entered will be lost." data-dialog-confirm="Leave Page" data-dialog-danger="true"><span aria-hidden="true">&larr;</span> Back</a>
     <div class="page-heading"><div><h1>New Document Request</h1><p>Record a request on behalf of an existing resident. It starts as Pending Review and follows the normal approval process.</p></div></div>
+    <?php if ($success = flash('document_success')): ?><div class="announcement-flash" role="status"><?= e($success) ?></div><?php endif; ?>
+    <?php if ($failure = flash('document_error')): ?><div class="dashboard-status warning" role="alert"><?= e($failure) ?></div><?php endif; ?>
     <?php if ($form_error !== null): ?><div class="alert alert-danger" role="alert"><?= e($form_error) ?><?php if ($open_request !== null): ?> <a class="alert-link" href="document_view.php?id=<?= e((string) $open_request['id']) ?>">Open <?= e($open_request['reference']) ?> to <?= $open_request['status'] === 'approved' ? 'release it' : 'process it' ?> &rarr;</a><?php endif; ?></div><?php elseif ($errors !== []): ?><div class="alert alert-danger" role="alert">Please correct the highlighted fields.</div><?php endif; ?>
     <?php if ($template_notice !== null): ?><div class="dashboard-status warning" role="status"><?= e($template_notice) ?></div><?php elseif ($template !== null): ?><div class="document-selected-resident"><div><strong><?= e($template['document_type']) ?></strong><span>Template: <?= e($template['title']) ?></span></div></div><?php endif; ?>
 
@@ -124,25 +139,37 @@ require __DIR__ . '/layout/header.php';
         <input type="hidden" name="resident_id" value="<?= e((string) ($selected['id'] ?? '')) ?>">
         <?php if ($template_id): ?><input type="hidden" name="template" value="<?= e((string) $template_id) ?>"><?php endif; ?>
         <fieldset class="resident-section">
-            <legend>2. Document</legend>
-            <div class="document-type-grid" role="radiogroup" aria-label="Document type">
-                <?php foreach (documents_types() as $type => $description): ?>
-                    <label class="document-type"><input type="radio" name="document_type" value="<?= e($type) ?>" <?= $values['document_type'] === $type ? 'checked' : '' ?> required><strong><?= e($type) ?></strong><small><?= e($description) ?></small></label>
-                <?php endforeach; ?>
+            <legend>2. Documents</legend>
+            <div class="document-picker-head">
+                <p>Select every document the resident needs and fill in its details. Copies have the same details; use "Add another" for the same document with different details.</p>
+                <?php if ($can_add_type): ?><button class="btn btn-light btn-sm" type="button" data-open-dialog="#add-document-dialog">+ Add New Document</button><?php endif; ?>
             </div>
-            <?php if (isset($errors['document_type'])): ?><div class="invalid-feedback d-block"><?= e($errors['document_type']) ?></div><?php endif; ?>
-        </fieldset>
-        <fieldset class="resident-section">
-            <legend>3. Purpose</legend>
-            <label class="form-label" for="purpose">Purpose</label>
-            <textarea class="form-control<?= $field_class('purpose') ?>" id="purpose" name="purpose" rows="3" minlength="5" maxlength="500" required placeholder="As stated by the resident"><?= e($values['purpose']) ?></textarea>
-            <?php if (isset($errors['purpose'])): ?><div class="invalid-feedback"><?= e($errors['purpose']) ?></div><?php endif; ?>
+            <?= documents_item_picker($connection, $picker_state, $errors, $selected) ?>
+            <?php if (isset($errors['items'])): ?><div class="invalid-feedback d-block"><?= e($errors['items']) ?></div><?php endif; ?>
+            <?= documents_needed_field($connection, $needed_value, $errors['needed_by'] ?? null) ?>
         </fieldset>
         <div class="form-actions">
             <button class="btn btn-primary" type="submit" <?= $selected && $selected['status'] === 'active' ? '' : 'disabled' ?> data-form-confirm="custom" data-dialog-heading="Create this document request?" data-dialog-message="<?= e($selected ? 'The request will be recorded for ' . residents_full_name($selected) . ' as Pending Review. It is not approved automatically.' : 'Select a resident first.') ?>" data-dialog-confirm="Create Request">Create Request</button>
             <a class="btn btn-light" href="documents.php" data-form-confirm="custom" data-dialog-heading="Leave this request?" data-dialog-message="The request has not been submitted. Any information you entered will be lost." data-dialog-confirm="Leave Page" data-dialog-danger="true">Cancel</a>
         </div>
     </form>
+    <?php if ($can_add_type): ?>
+        <?php // Outside the request form (forms cannot be nested). Saves through document_types.php, then returns here with the new document selected. ?>
+        <dialog class="announcement-confirm-dialog document-add-dialog" id="add-document-dialog" aria-labelledby="add-document-heading"<?= isset($_GET['add_type']) && $type_draft !== null ? ' data-open-on-load' : '' ?>>
+            <form method="post" action="document_types.php">
+                <?= csrf_field() ?>
+                <input type="hidden" name="return" value="form">
+                <?php if ($selected_id): ?><input type="hidden" name="resident" value="<?= e((string) $selected_id) ?>"><?php endif; ?>
+                <h2 id="add-document-heading">Add New Document</h2>
+                <p>The document is added to the list residents and staff can request. Any details already entered in this request are not kept, so add the document first.</p>
+                <div><label class="form-label" for="new-type-name">Document name <span class="resident-required" aria-hidden="true">*</span></label><input class="form-control" id="new-type-name" name="name" maxlength="100" required value="<?= e((string) ($type_draft['name'] ?? '')) ?>" placeholder="e.g. Certificate of Low Income"></div>
+                <div><label class="form-label" for="new-type-fee">Fee per copy (₱) <span class="resident-required" aria-hidden="true">*</span></label><input class="form-control" id="new-type-fee" name="fee_amount" inputmode="decimal" maxlength="12" required value="<?= e((string) ($type_draft['fee_amount'] ?? '')) ?>" placeholder="0.00"><div class="form-text">0 = free. Fees can be changed later in Document Templates → Add Document.</div></div>
+                <?php if (documents_details_ready($connection)): ?><div><label class="form-label" for="new-type-fields">Fields the resident fills in</label><textarea class="form-control" id="new-type-fields" name="request_fields" rows="3" placeholder="One per line, e.g.&#10;Name of beneficiary&#10;Remarks (optional)"><?= e((string) ($type_draft['request_fields'] ?? '')) ?></textarea><div class="form-text">One per line (up to 8). Purpose is always asked. Add "(optional)" if it may be left blank.</div></div><?php endif; ?>
+                <div><label class="form-label" for="new-type-description">Description</label><input class="form-control" id="new-type-description" name="description" maxlength="300" value="<?= e((string) ($type_draft['description'] ?? '')) ?>" placeholder="What the document is used for"></div>
+                <div class="announcement-confirm-actions"><button class="btn btn-light" type="button" data-close-dialog>Cancel</button><button class="btn announcement-confirm-submit" type="submit">Add Document</button></div>
+            </form>
+        </dialog>
+    <?php endif; ?>
     <?php require __DIR__ . '/layout/form_confirm_dialog.php'; ?>
 </section>
 </main>

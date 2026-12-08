@@ -12,7 +12,8 @@
 START TRANSACTION;
 
 -- 1. Configurable document types ------------------------------------------------------------
-CREATE TABLE document_types (
+-- IF NOT EXISTS / INSERT IGNORE: document_types may already exist from 20261204_document_types_fees.sql.
+CREATE TABLE IF NOT EXISTS document_types (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(100) NOT NULL,
     name_normalized VARCHAR(100) NOT NULL,            -- lower-cased, single-spaced; prevents duplicate names
@@ -31,7 +32,7 @@ CREATE TABLE document_types (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Backfill only the type names already used by existing requests (no invented descriptions or fees).
-INSERT INTO document_types (name, name_normalized)
+INSERT IGNORE INTO document_types (name, name_normalized)
 SELECT DISTINCT document_type, LOWER(TRIM(document_type)) FROM document_requests;
 
 -- 2. Versioned templates (approved versions are never edited; editing creates a new draft version) --------

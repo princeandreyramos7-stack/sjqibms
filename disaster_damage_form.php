@@ -10,8 +10,13 @@ $record = $id ? disaster_damage_find($connection, $id) : null;
 if ($id && !$record) { http_response_code(404); exit('Assessment not found.'); }
 if ($record && $record['archived_at'] !== null) { flash('disaster_error', 'Restore this assessment before editing it.'); redirect('disaster_damage.php?archived=1'); }
 $is_edit = $record !== null;
-$fields = disaster_damage_fields();
-$values = $record ? array_intersect_key($record, array_flip($fields)) : ['incident_id' => (string) ($_GET['incident'] ?? ''), 'area_id' => '', 'assessed_on' => date('Y-m-d'), 'houses_partial' => '0', 'houses_total' => '0', 'roads' => '', 'bridges' => '', 'crops' => '', 'public_facilities' => '', 'notes' => ''];
+$v2 = disaster_damage_v2_ready($connection);   // rice / corn hectares, livestock, costs and families affected
+$fields = disaster_damage_fields($connection);
+$values = $record ? array_intersect_key($record, array_flip($fields)) : array_fill_keys($fields, '');
+if (!$record) {
+    $values = array_merge($values, ['incident_id' => (string) ($_GET['incident'] ?? ''), 'assessed_on' => date('Y-m-d'), 'houses_partial' => '0', 'houses_total' => '0']);
+    if ($v2) foreach (['families_affected', 'rice_ha_affected', 'rice_ha_damaged', 'rice_value', 'corn_ha_affected', 'corn_ha_damaged', 'corn_value', 'other_crops_value', 'livestock_heads', 'livestock_value', 'roads_cost', 'bridges_cost', 'public_facilities_cost'] as $zero) $values[$zero] = '0';
+}
 $errors = [];
 $form_error = null;
 
@@ -47,7 +52,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $placeholders = implode(', ', array_map(static fn (string $f): string => ":$f", [...$fields, 'photo_path']));
                 $connection->prepare("INSERT INTO drr_damage_assessments ($columns, created_by, updated_by) VALUES ($placeholders, :user, :updater)")->execute($params + ['updater' => current_user()['id']]);
                 $new_id = (int) $connection->lastInsertId();
-                residents_audit($connection, 'disaster_damage', $new_id, 'disaster_damage_recorded', ['name' => $area_name, 'houses_partial' => $values['houses_partial'], 'houses_total' => $values['houses_total']]);
+                residents_audit($connection, 'disaster_damage', $new_id, 'disaster_damage_recorded', ['name' => $area_name, 'houses_partial' => $values['houses_partial'], 'houses_total' => $values['houses_total']] + ($v2 ? ['families_affected' => $values['families_affected'], 'hectares_affected' => disaster_damage_hectares($values), 'estimated_damage' => disaster_damage_value($values)] : []));
                 $message = 'The damage assessment for ' . $area_name . ' was added.';
             }
             $connection->commit();
@@ -68,6 +73,22 @@ $areas = disaster_areas($connection, $record ? (int) $record['area_id'] : null);
 $field_class = static fn (string $field): string => isset($errors[$field]) ? ' is-invalid' : '';
 $field_error = static fn (string $field): string => isset($errors[$field]) ? '<div class="invalid-feedback d-block">' . e($errors[$field]) . '</div>' : '';
 $val = static fn (string $field): string => (string) ($values[$field] ?? '');
+// Hectares and pesos are shown without trailing ".00" in the inputs (0 stays 0).
+$num = static function (string $field) use ($val): string {
+    $value = $val($field);
+    return preg_match('/^\d+\.\d+$/', $value) ? rtrim(rtrim($value, '0'), '.') : $value;
+};
+$number_input = static function (string $field, string $label, string $summary, string $kind) use ($num, $field_class, $field_error): string {
+    $attributes = match ($kind) {
+        'ha' => 'min="0" max="10000" step="0.01" inputmode="decimal"',
+        'peso' => 'min="0" max="999999999.99" step="0.01" inputmode="decimal"',
+        default => 'min="0" step="1" inputmode="numeric"',
+    };
+    $prefix = $kind === 'peso' ? '<span class="input-group-text">₱</span>' : '';
+    $suffix = $kind === 'ha' ? '<span class="input-group-text">ha</span>' : '';
+    $input = '<input class="form-control' . $field_class($field) . '" type="number" id="' . e($field) . '" name="' . e($field) . '" ' . $attributes . ' value="' . e($num($field)) . '" data-summary-label="' . e($summary) . '">';
+    return '<div><label class="form-label" for="' . e($field) . '">' . e($label) . '</label>' . ($prefix . $suffix !== '' ? '<div class="input-group">' . $prefix . $input . $suffix . '</div>' : $input) . $field_error($field) . '</div>';
+};
 $page_title = $is_edit ? 'Edit Damage Assessment' : 'Add Damage Assessment'; $active_page = 'disaster';
 $page_styles = ['assets/css/disaster.css'];
 require __DIR__ . '/layout/header.php';
@@ -88,16 +109,43 @@ require __DIR__ . '/layout/header.php';
                 <div><label class="form-label" for="incident_id">Incident <span class="resident-required" aria-hidden="true">*</span></label><select class="form-select<?= $field_class('incident_id') ?>" id="incident_id" name="incident_id" required data-summary-label="Incident"><option value="">Select incident</option><?php foreach ($incidents as $incident): ?><option value="<?= e((string) $incident['id']) ?>" <?= $val('incident_id') === (string) $incident['id'] ? 'selected' : '' ?>><?= e(disaster_incident_label($incident)) ?></option><?php endforeach; ?></select><?= $field_error('incident_id') ?></div>
                 <div><label class="form-label" for="area_id">Area <span class="resident-required" aria-hidden="true">*</span></label><select class="form-select<?= $field_class('area_id') ?>" id="area_id" name="area_id" required data-summary-label="Area"><option value="">Select area</option><?php foreach ($areas as $area): ?><option value="<?= e((string) $area['id']) ?>" <?= $val('area_id') === (string) $area['id'] ? 'selected' : '' ?>><?= e($area['name']) ?></option><?php endforeach; ?></select><?= $field_error('area_id') ?></div>
                 <div><label class="form-label" for="assessed_on">Date assessed <span class="resident-required" aria-hidden="true">*</span></label><input class="form-control<?= $field_class('assessed_on') ?>" type="date" id="assessed_on" name="assessed_on" value="<?= e($val('assessed_on')) ?>" max="<?= e(date('Y-m-d')) ?>" required data-summary-label="Assessed"><?= $field_error('assessed_on') ?></div>
-                <div></div>
+                <?= $v2 ? $number_input('families_affected', 'Number of families affected', 'Families affected', 'count') : '<div></div>' ?>
                 <div><label class="form-label" for="houses_partial">Houses partially damaged</label><input class="form-control<?= $field_class('houses_partial') ?>" type="number" id="houses_partial" name="houses_partial" min="0" max="10000" step="1" inputmode="numeric" value="<?= e($val('houses_partial')) ?>" data-summary-label="Partially damaged"><?= $field_error('houses_partial') ?></div>
                 <div><label class="form-label" for="houses_total">Houses totally damaged</label><input class="form-control<?= $field_class('houses_total') ?>" type="number" id="houses_total" name="houses_total" min="0" max="10000" step="1" inputmode="numeric" value="<?= e($val('houses_total')) ?>" data-summary-label="Totally damaged"><?= $field_error('houses_total') ?></div>
             </div>
         </fieldset>
+        <?php if ($v2): ?>
+            <fieldset class="resident-section">
+                <legend>Crops</legend>
+                <p class="drr-hint">Leave 0 if none. Totally damaged hectares are part of the hectares affected.</p>
+                <?php foreach (disaster_damage_crops() as $crop => $crop_label): ?>
+                    <h3 class="drr-form-subhead"><?= e($crop_label) ?></h3>
+                    <div class="resident-grid drr-grid-3">
+                        <?= $number_input($crop . '_ha_affected', 'Hectares affected', $crop_label . ' affected', 'ha') ?>
+                        <?= $number_input($crop . '_ha_damaged', 'Hectares totally damaged', $crop_label . ' totally damaged', 'ha') ?>
+                        <?= $number_input($crop . '_value', 'Estimated value', $crop_label . ' value', 'peso') ?>
+                    </div>
+                <?php endforeach; ?>
+                <h3 class="drr-form-subhead">Other crops</h3>
+                <div class="resident-grid">
+                    <div><label class="form-label" for="other_crops">Crops and extent</label><input class="form-control<?= $field_class('other_crops') ?>" id="other_crops" name="other_crops" maxlength="255" value="<?= e($val('other_crops')) ?>" placeholder="e.g. Vegetables, 0.5 ha; banana" data-summary-label="Other crops"><?= $field_error('other_crops') ?></div>
+                    <?= $number_input('other_crops_value', 'Estimated value', 'Other crops value', 'peso') ?>
+                </div>
+            </fieldset>
+            <fieldset class="resident-section">
+                <legend>Livestock &amp; Poultry</legend>
+                <div class="resident-grid">
+                    <?= $number_input('livestock_heads', 'Number of heads lost', 'Livestock lost', 'count') ?>
+                    <?= $number_input('livestock_value', 'Estimated value', 'Livestock value', 'peso') ?>
+                </div>
+            </fieldset>
+        <?php endif; ?>
         <fieldset class="resident-section">
-            <legend>Other Damage</legend>
+            <legend><?= $v2 ? 'Infrastructure &amp; Other Damage' : 'Other Damage' ?></legend>
             <div class="resident-grid">
                 <?php foreach (disaster_damage_other_fields() as $field => $label): ?>
-                    <div><label class="form-label" for="<?= e($field) ?>"><?= e($label) ?></label><input class="form-control<?= $field_class($field) ?>" id="<?= e($field) ?>" name="<?= e($field) ?>" maxlength="255" value="<?= e($val($field)) ?>" placeholder="Leave blank if none"><?= $field_error($field) ?></div>
+                    <div><label class="form-label" for="<?= e($field) ?>"><?= e($label) ?></label><input class="form-control<?= $field_class($field) ?>" id="<?= e($field) ?>" name="<?= e($field) ?>" maxlength="255" value="<?= e($val($field)) ?>" placeholder="Leave blank if none" data-summary-label="<?= e($label) ?>"><?= $field_error($field) ?></div>
+                    <?php if ($v2): ?><?= $number_input($field . '_cost', 'Estimated cost', $label . ' cost', 'peso') ?><?php endif; ?>
                 <?php endforeach; ?>
                 <div class="resident-grid-full"><label class="form-label" for="notes">Notes</label><textarea class="form-control<?= $field_class('notes') ?>" id="notes" name="notes" rows="3" maxlength="2000"><?= e($val('notes')) ?></textarea><?= $field_error('notes') ?></div>
                 <div class="resident-grid-full">

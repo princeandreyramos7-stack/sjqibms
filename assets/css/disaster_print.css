@@ -30,6 +30,7 @@ body.drp-page { margin: 0; background: #e9eeeb; color: #111; font-family: Arial,
 .drp-table thead th { border-bottom: .4mm solid #153f35; background: #eef4f1; font-size: 8pt; text-transform: uppercase; letter-spacing: .3pt; }
 .drp-table .num { text-align: right; white-space: nowrap; }
 .drp-table .nowrap { white-space: nowrap; }
+.drp-table .drp-write { width: 28%; border-left: .2mm solid #d5ddd9; }   /* blank column for writing by hand */
 .drp-group th { padding-top: 3mm; border-bottom: .3mm solid #9aa5a0; background: none; color: #153f35; font-size: 9.5pt; }
 .drp-group span { color: #666; font-weight: 400; }
 .drp-footnote { margin: 3mm 0 0; color: #555; font-size: 7.5pt; }

@@ -492,9 +492,13 @@ a { color: inherit; text-decoration: none; }
 .resident-active-filters strong { padding: 3px 10px; border-radius: 999px; background: var(--green-soft); color: var(--green); font: 600 12px 'DM Sans', sans-serif; }
 .filter-folders { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
 .filter-folders.is-age { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+/* Puroks and Sectors can be added (resident_groups.php), so their folders wrap to as many columns as fit. */
+.filter-folders.is-purok, .filter-folders.is-sector { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
 .filter-folder { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: #fff; color: var(--ink); transition: border-color .15s ease, background .15s ease, box-shadow .15s ease; }
 .filter-folder:hover { border-color: #b9d7c8; box-shadow: 0 6px 16px rgba(21, 63, 53, .07); }
 .filter-folder:focus-visible { outline: 3px solid rgba(36, 107, 85, .35); outline-offset: 2px; }
+.filter-folder-add { border-style: dashed; color: var(--green); }
+.filter-folder-add .filter-folder-icon { font-size: 22px; font-weight: 700; }
 .filter-folder.is-active { border-color: var(--green); background: var(--green-soft); box-shadow: inset 0 0 0 1px var(--green); }
 .filter-folder-icon { display: grid; flex: 0 0 auto; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: var(--green-soft); color: var(--green); }
 .filter-folder.is-active .filter-folder-icon { background: var(--green); color: #fff; }
@@ -505,10 +509,10 @@ a { color: inherit; text-decoration: none; }
 .filter-folder-text small { color: var(--muted); font-size: 12.5px; }
 .filter-folders-note { margin: -8px 0 18px; color: var(--muted); font-size: 12.5px; }
 @media (max-width: 1300px) { .filter-folders.is-age { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 1100px) { .filter-folders.is-purok { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 760px) {
     .filter-folders.is-age { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .filter-folders.is-age .filter-folder:last-child:nth-child(odd) { grid-column: 1 / -1; }
+    .filter-folders.is-purok, .filter-folders.is-sector { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .resident-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 18px; }
 .resident-filter-group { display: flex; flex-direction: column; gap: 6px; min-width: 150px; }
@@ -545,6 +549,8 @@ a { color: inherit; text-decoration: none; }
 .resident-section:last-of-type { border-bottom: 0; }
 .resident-section legend { float: none; width: auto; margin-bottom: 14px; padding: 0; color: var(--ink); font: 600 16px 'Space Grotesk', sans-serif; }
 .resident-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 18px; }
+.resident-grid[hidden] { display: none; }
+.officials-ended { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .resident-grid-full { grid-column: 1 / -1; }
 .resident-required { color: #b42318; }
 .resident-static { margin: 0 0 12px; color: var(--muted); font-size: 13px; line-height: 1.6; }
@@ -961,3 +967,59 @@ a.document-quick-card:focus-visible { outline: 3px solid rgba(36, 107, 85, .25);
 .resident-tag-solo_parent { background: #f3e9f7; color: #6b3f86; }
 .resident-sector-checks { display: flex; flex-wrap: wrap; gap: 8px 28px; }
 .demographic-note { color: var(--muted); font-size: 11px; font-weight: 400; }
+
+/* Document requests: multi-document picker with copies and fees; Add New Document dialog; amounts. */
+.document-item { cursor: default; padding-bottom: 12px; }
+.document-item > label { display: flex; flex-direction: column; gap: 4px; cursor: pointer; }
+.document-item:has(input[data-doc-item-check]:checked) { border-color: var(--green); background: var(--green-soft); box-shadow: 0 0 0 3px rgba(36, 107, 85, .12); }
+.document-item-fee { margin-top: 2px; color: var(--green); font-size: 12px; font-weight: 700; }
+.document-item-copies { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+.document-type .document-item-copies input { position: static; width: 76px; }
+.document-item-copies input:disabled { opacity: .55; }
+.document-item-total { margin: 12px 0 0; padding: 10px 12px; border-radius: 8px; background: #f4f8f6; color: var(--ink); font-size: 12.5px; font-weight: 600; }
+.document-picker-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.document-picker-head p { margin: 0; color: var(--muted); font-size: 12.5px; }
+.document-add-dialog { width: min(520px, calc(100vw - 32px)); }
+.document-add-dialog form { display: grid; gap: 12px; }
+.document-add-dialog h2 { margin: 0; font-size: 18px; }
+.document-add-dialog p { margin: 0; color: var(--muted); font-size: 12.5px; }
+.document-type-admin-form { display: grid; gap: 12px; margin-bottom: 22px; padding-bottom: 18px; border-bottom: 1px solid #edf2f5; }
+.document-type-admin-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; }
+.document-type-admin-wide { grid-column: 1 / -1; }
+.document-amount { display: inline-block; margin-top: 8px; padding: 6px 10px; border-radius: 8px; background: #fff7e6; color: #7a4b00; font-size: 12.5px; font-weight: 600; }
+.document-amount.is-paid { background: var(--green-soft); color: var(--green); }
+.document-batch { padding: 14px 16px; border: 1px solid #e2ebe6; border-radius: 10px; }
+.document-batch-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+.document-batch-head span { color: var(--muted); font-size: 11.5px; }
+.document-batch .document-request-list > li { border-color: #f0f4f2; }
+.document-batch-total { display: flex; justify-content: space-between; gap: 10px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed #d8e4dd; font-size: 13px; }
+@media (max-width: 600px) { .document-type-admin-fields { grid-template-columns: 1fr; } }
+/* Document request entries: details + copies inside each checked document card. */
+.document-entries { display: grid; gap: 10px; min-width: 0; margin: 10px 0 0; padding: 0; border: 0; }
+.document-entries[hidden] { display: none; }
+.document-entry { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid #d6e5dc; border-radius: 8px; background: #fff; }
+.document-entry-head { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.document-entry-remove { width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #a03a2f; font-size: 18px; line-height: 1; }
+.document-entry-remove:hover { background: #fbeceb; }
+.document-entry-field .form-label { margin-bottom: 3px; font-size: 12px; }
+.document-type .document-entry input, .document-type .document-entry textarea, .document-type .document-entry select { position: static; }
+.document-entry .document-item-copies { margin-top: 0; }
+.document-entry-add { justify-self: start; font-size: 12px; }
+.document-person { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+.document-person-field[hidden] { display: none; }
+.document-detail-line { margin-top: 4px !important; font-size: 12px !important; }
+.document-detail-line span { color: var(--muted); }
+@media (max-width: 600px) { .document-person { grid-template-columns: 1fr; } }
+/* Date needed: label on open document requests and the request form field. */
+.document-needed { display: inline-block; font-size: 12px; font-weight: 600; }
+.document-needed.is-urgent { color: #b42318; }
+.document-needed.is-soon { color: #9a5b00; }
+.document-needed.is-later { color: #4a5a68; font-weight: 500; }
+.document-needed-field { max-width: 260px; margin-top: 14px; }
+.document-template-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+/* Fee changes: note next to the fee on request forms, and the fee history on Document Templates. */
+.document-fee-note { margin-top: 2px; color: #9a5b00; font-size: 11px; line-height: 1.4; }
+.document-fee-history { width: 100%; font-size: 12px; }
+.document-fee-history summary { color: var(--green); font-weight: 600; cursor: pointer; }
+.document-fee-history ol { display: grid; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none; }
+.document-fee-history li { display: grid; gap: 2px; padding: 8px 10px; border-radius: 8px; background: #f6f9f7; }

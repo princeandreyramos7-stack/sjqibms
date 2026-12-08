@@ -383,7 +383,7 @@ function report_disaster_where(array $f, string $prefix = 'd'): array
 // Incidents that are active right now (planned, ongoing or monitoring; not archived).
 function report_disaster_active_incidents(PDO $connection): int
 {
-    return (int) report_value($connection, "SELECT COUNT(*) FROM drr_records WHERE record_type = 'incident' AND archived_at IS NULL AND status IN ('planned', 'ongoing', 'monitoring')");
+    return (int) report_value($connection, "SELECT COUNT(*) FROM drr_records WHERE record_type = 'incident' AND archived_at IS NULL AND status IN ('planned', 'monitoring', 'ongoing', 'recovery')");
 }
 
 function report_disaster_stats(PDO $connection, array $f): array
@@ -412,7 +412,11 @@ function report_disaster_stats(PDO $connection, array $f): array
     ];
     $range = ['r_from' => $f['from'] . ' 00:00:00', 'r_to' => $f['to_next'] . ' 00:00:00'];
     if (report_table_exists($connection, 'drr_evacuations', 'drr_evacuation_centers')) {
-        $stats['evacuees'] = report_rows($connection, 'SELECT c.name, COUNT(*) AS families, SUM(e.family_members) AS persons, SUM(e.departed_at IS NULL) AS families_now, SUM(IF(e.departed_at IS NULL, e.family_members, 0)) AS persons_now FROM drr_evacuations e INNER JOIN drr_evacuation_centers c ON c.id = e.center_id WHERE e.archived_at IS NULL AND e.arrived_at >= :r_from AND e.arrived_at < :r_to GROUP BY c.id, c.name ORDER BY c.name', $range);
+        // Non-resident evacuees (1 + companions) count as persons; members who already left are not "now".
+        $tracked = report_table_exists($connection, 'drr_evacuee_members', 'drr_evacuee_guests');
+        $now = $tracked ? 'e.family_members - (SELECT COUNT(*) FROM drr_evacuee_members xm WHERE xm.evacuation_id = e.id AND xm.departed_at IS NOT NULL)' : 'e.family_members';
+        $guests = $tracked ? ' UNION ALL SELECT g.center_id, 0, 1 + g.companions, 0, IF(g.departed_at IS NULL, 1 + g.companions, 0) FROM drr_evacuee_guests g WHERE g.archived_at IS NULL AND g.arrived_at >= :g_from AND g.arrived_at < :g_to' : '';
+        $stats['evacuees'] = report_rows($connection, "SELECT c.name, SUM(x.families) AS families, SUM(x.persons) AS persons, SUM(x.families_now) AS families_now, SUM(x.persons_now) AS persons_now FROM (SELECT e.center_id, 1 AS families, e.family_members AS persons, e.departed_at IS NULL AS families_now, IF(e.departed_at IS NULL, $now, 0) AS persons_now FROM drr_evacuations e WHERE e.archived_at IS NULL AND e.arrived_at >= :r_from AND e.arrived_at < :r_to$guests) x INNER JOIN drr_evacuation_centers c ON c.id = x.center_id GROUP BY c.id, c.name ORDER BY c.name", $range + ($tracked ? ['g_from' => $range['r_from'], 'g_to' => $range['r_to']] : []));
     }
     // Relief for incidents: Given records of Relief & Assistance linked to an incident (dated in the period).
     if (report_table_exists($connection, 'assistance_distributions', 'assistance_items', 'inventory_items') && (int) report_value($connection, "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'assistance_distributions' AND COLUMN_NAME = 'incident_id'") === 1) {

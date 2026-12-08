@@ -70,6 +70,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 // Only someone who knows the password learns that the account is waiting for approval.
                 $error = 'Your account is still waiting for approval from the Barangay Hall. You can log in once it is approved.';
                 security_log('auth_login_failed', (int) $user['id'], ['portal' => $portal_key, 'email' => mb_substr((string) $email, 0, 190), 'reason' => 'account_pending']);
+            } elseif (!$error && $user && $user['status'] === 'suspended' && $user['role'] === $portal['role'] && password_verify($password, $user['password_hash'])) {
+                // Same rule as Pending: only someone who knows the password learns that the account is suspended (for a
+                // resident, usually because the profile was marked Moved, Deceased or Inactive).
+                $error = 'Your account is suspended, so you cannot sign in. Please contact or visit the Barangay Hall if you think this is a mistake.';
+                security_log('auth_login_failed', (int) $user['id'], ['portal' => $portal_key, 'email' => mb_substr((string) $email, 0, 190), 'reason' => 'account_suspended']);
             } elseif (!$error && (!$user || $user['status'] !== 'active' || !password_verify($password, $user['password_hash']))) {
                 $error = 'The email or password is incorrect.';
                 // Recorded for the System Administrator; the password itself is never logged.

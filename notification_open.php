@@ -22,6 +22,14 @@ if ($notification['entity_type'] === 'hearing_schedule') {
 }
 if ($notification['entity_type'] === 'finance_transaction') {
     $target = 'finance_view.php?id=' . $entity_id;   // finance_view.php re-checks the Treasurer / Punong Barangay role
+} elseif ($notification['entity_type'] === 'document_request') {
+    $target = 'document_view.php?id=' . $entity_id;   // document_view.php allows staff and the request's own resident only
+} elseif ($notification['entity_type'] === 'document_fee_change') {
+    // Fee changes are sent to every account: staff who process documents see the fee history, residents their request page;
+    // anyone else has the whole message in the notification itself.
+    if (role_can('documents.process')) $target = 'document_templates.php';
+    elseif (can_access_navigation('my_documents')) $target = 'resident_documents.php';
+    else $target = 'notifications.php?fee=1';
 } elseif ($notification['entity_type'] === 'disaster_alert') {
     $target = 'disaster_alert_view.php?id=' . $entity_id;   // public safety notice: readable by every signed-in user
 } elseif ($notification['entity_type'] === 'complaint') {
@@ -38,5 +46,6 @@ if ($notification['entity_type'] === 'finance_transaction') {
         if ($complaint && complaints_resident_owns($connection, $complaint)) $target = 'complaint_view.php?id=' . $complaint_id;
     }
 }
-if ($target === 'notifications.php') flash('notification_info', 'The details of this update are available at the Barangay Hall.');
+if ($target === 'notifications.php?fee=1') $target = 'notifications.php';
+elseif ($target === 'notifications.php') flash('notification_info', 'The details of this update are available at the Barangay Hall.');
 redirect($target);

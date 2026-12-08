@@ -14,6 +14,14 @@ $age = residents_age($resident['birth_date']);
 $can_manage = residents_can_manage();
 $is_head = $membership !== null && (int) $membership['household_head_resident_id'] === $id;
 $not_recorded = '<span class="activity-detail-muted">Not recorded</span>';
+// Linked login account and its status (Active / Pending / Suspended).
+$account_status = null;
+if ($resident['user_id'] !== null) {
+    $statement = $connection->prepare('SELECT status FROM users WHERE id = :id LIMIT 1');
+    $statement->execute(['id' => $resident['user_id']]);
+    $account_status = $statement->fetchColumn() ?: null;
+}
+$can_add_account = $can_manage && $resident['user_id'] === null && in_array($resident['status'], ['active', 'pending'], true);
 // Document requests and issued documents of this resident: shown only to offices that process documents.
 $can_see_documents = documents_can_process();
 $documents = $can_see_documents ? documents_for_resident($connection, $id, 100) : [];
@@ -33,6 +41,7 @@ require __DIR__ . '/layout/header.php';
 <div class="app-shell"><?php require __DIR__ . '/layout/sidebar.php'; ?><div class="app-main"><?php require __DIR__ . '/layout/topbar.php'; ?>
 <main class="content">
 <?php if ($success = flash('resident_success')): ?><div class="announcement-flash" role="status"><?= e($success) ?></div><?php endif; ?>
+<?php if ($failure = flash('resident_error')): ?><div class="dashboard-status warning" role="alert"><?= e($failure) ?></div><?php endif; ?>
 <article class="dashboard-panel resident-detail">
     <div class="page-heading">
         <div>
@@ -56,10 +65,10 @@ require __DIR__ . '/layout/header.php';
             <dl class="activity-detail-list">
                 <div><dt>Full name</dt><dd><?= e(residents_full_name($resident)) ?></dd></div>
                 <div><dt>Birthdate</dt><dd><?= $resident['birth_date'] ? e(residents_format_date($resident['birth_date'])) : $not_recorded ?></dd></div>
-                <div><dt>Age</dt><dd><?= $age === null ? '<span class="activity-detail-muted">Unknown</span>' : e((string) $age) . ($age >= 60 ? ' <span class="resident-tag">Senior Citizen</span>' : '') ?></dd></div>
+                <div><dt>Age</dt><dd><?= $age === null ? '<span class="activity-detail-muted">Unknown</span>' : e((string) $age) . ($age >= 60 ? ' <span class="resident-tag">Senior Citizen</span>' : '') . (residents_birth_date_suspect($resident['birth_date']) ? ' <span class="resident-status resident-status-pending" title="Older than ' . RESIDENTS_MAX_AGE . ' years: the birth year may have been typed wrong.">Check birthdate</span>' : '') ?></dd></div>
                 <div><dt>Sex</dt><dd><?= isset(residents_sex_labels()[$resident['sex']]) ? e(residents_sex_labels()[$resident['sex']]) : '<span class="activity-detail-muted">Unspecified</span>' ?></dd></div>
                 <div><dt>Civil status</dt><dd><?= isset(residents_civil_status_labels()[$resident['civil_status']]) ? e(residents_civil_status_labels()[$resident['civil_status']]) : $not_recorded ?></dd></div>
-                <?php if (residents_sector_ready($connection)): $sector_tags = residents_sector_tags($resident); ?><div><dt>Sector</dt><dd><?= $sector_tags !== '' ? ltrim($sector_tags) : '<span class="activity-detail-muted">None</span>' ?></dd></div><?php endif; ?>
+                <?php if (residents_sector_ready($connection)): $sector_tags = residents_sector_tags($resident + ['custom_sectors' => implode('|', residents_resident_custom_sectors($connection, (int) $resident['id']))]); ?><div><dt>Sector</dt><dd><?= $sector_tags !== '' ? ltrim($sector_tags) : '<span class="activity-detail-muted">None</span>' ?></dd></div><?php endif; ?>
             </dl>
         </section>
 
@@ -99,7 +108,7 @@ require __DIR__ . '/layout/header.php';
             <h2>Resident Status</h2>
             <dl class="activity-detail-list">
                 <div><dt>Current status</dt><dd><?= residents_status_badge($resident['status']) ?></dd></div>
-                <div><dt>Linked user account</dt><dd><?= $resident['user_id'] ? 'Linked' : '<span class="activity-detail-muted">None</span>' ?></dd></div>
+                <div><dt>Login account</dt><dd><?php if ($resident['user_id'] !== null): ?><?= $account_status === 'suspended' ? '<span class="resident-status resident-status-inactive">Suspended</span>' : ($account_status === 'pending' ? '<span class="resident-status resident-status-pending">Pending</span>' : '<span class="resident-status resident-status-active">Active</span>') ?><?php else: ?><span class="activity-detail-muted">None</span><?php if ($can_add_account): ?> <a class="activity-detail-link" href="resident_account.php?id=<?= e((string) $resident['id']) ?>">Create Login Account</a><?php endif; ?><?php endif; ?></dd></div>
                 <div><dt>Last updated</dt><dd><?= e(residents_format_date($resident['updated_at'])) ?></dd></div>
             </dl>
         </section>

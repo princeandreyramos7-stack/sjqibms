@@ -68,7 +68,7 @@ require __DIR__ . '/layout/header.php';
 <div class="app-shell"><?php require __DIR__ . '/layout/sidebar.php'; ?><div class="app-main"><?php require __DIR__ . '/layout/topbar.php'; ?>
 <main class="content">
     <div class="page-heading">
-        <div><a class="announcement-back" href="disaster_hazards.php"><span aria-hidden="true">&larr;</span> Back to Risk Map</a><h1>Disaster Management</h1><p>Vulnerable residents: who needs priority help during evacuation, taken automatically from the Residents records.</p></div>
+        <div><a class="announcement-back" href="disaster_hazards.php"><span aria-hidden="true">&larr;</span> Back to Risk Profile</a><h1>Disaster Management</h1><p>Vulnerable residents: who needs priority help during evacuation, taken automatically from the Residents records.</p></div>
     </div>
     <?= disaster_tabs('vulnerable') ?>
     <div class="dashboard-status drr-note" role="note">

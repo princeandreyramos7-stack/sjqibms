@@ -6,6 +6,7 @@ disaster_require_view();
 $can_manage = disaster_can_manage();   // Secretary views only (Health Workers, the Treasurer and residents use Disaster Info)
 $connection = db();
 $ready = disaster_recovery_ready($connection);
+$v2 = $ready && disaster_damage_v2_ready($connection);   // hectares, pesos and families affected
 
 // Damage assessments per incident and area, with totals for the filtered list.
 $state = [
@@ -24,11 +25,15 @@ if ($ready) {
     $rows = $statement->fetchAll();
 }
 $return = http_build_query(array_filter(['incident' => $state['incident'], 'area' => $state['area'], 'archived' => $state['archived'] ? '1' : ''], static fn ($v): bool => $v !== null && $v !== ''));
-$other = static function (array $row): string {
-    $parts = [];
-    foreach (disaster_damage_other_fields() as $field => $label) if ($row[$field]) $parts[] = $label . ': ' . $row[$field];
-    return implode(' · ', $parts);
+// Damage besides houses, one line each (crops with hectares and ₱, livestock, roads, bridges, public facilities).
+$other = static function (array $row) use ($v2): string {
+    $lines = disaster_damage_lines($row);
+    if ($lines === []) return '<span class="activity-detail-muted">None recorded</span>';
+    $total = $v2 ? disaster_damage_value($row) : 0.0;
+    return '<ul class="drr-damage-lines">' . implode('', array_map(static fn (string $line): string => '<li>' . e($line) . '</li>', $lines)) . '</ul>'
+        . ($total > 0 ? '<span class="drr-sub"><strong>Estimated damage: ' . e(disaster_peso($total)) . '</strong></span>' : '');
 };
+$families = static fn (array $row): string => isset($row['families_affected']) ? '<span class="drr-sub drr-muted">' . e(number_format((int) $row['families_affected'])) . ' famil' . ((int) $row['families_affected'] === 1 ? 'y' : 'ies') . ' affected</span>' : '';
 $archive_button = static function (array $row) use ($return): string {
     $archived = $row['archived_at'] !== null;
     return '<form method="post" action="disaster_damage_action.php" class="doc-action-form">' . csrf_field()
@@ -37,10 +42,13 @@ $archive_button = static function (array $row) use ($return): string {
 };
 $actions = static fn (array $row): string => '<div class="management-actions drr-actions">' . ($row['photo_path'] ? '<a class="btn btn-sm btn-outline-secondary" href="disaster_photo.php?id=' . e((string) $row['id']) . '" target="_blank" rel="noopener">Photo</a>' : '') . (!$can_manage ? '' : ($row['archived_at'] === null ? '<a class="btn btn-sm btn-outline-primary" href="disaster_damage_form.php?id=' . e((string) $row['id']) . '">Edit</a>' : '') . $archive_button($row)) . '</div>';
 
-$render_results = static function () use ($rows, $state, $other, $actions): void {
+$render_results = static function () use ($rows, $state, $other, $actions, $families, $v2): void {
     $partial = array_sum(array_map(static fn (array $r): int => (int) $r['houses_partial'], $rows));
-    $totally = array_sum(array_map(static fn (array $r): int => (int) $r['houses_total'], $rows)); ?>
-    <p class="activity-history-meta"><?= e((string) count($rows)) ?> assessment<?= count($rows) === 1 ? '' : 's' ?> · <strong><?= e(number_format($partial)) ?></strong> houses partially damaged · <strong><?= e(number_format($totally)) ?></strong> totally damaged</p>
+    $totally = array_sum(array_map(static fn (array $r): int => (int) $r['houses_total'], $rows));
+    $hectares = $v2 ? array_sum(array_map('disaster_damage_hectares', $rows)) : 0.0;
+    $value = $v2 ? array_sum(array_map('disaster_damage_value', $rows)) : 0.0;
+    $affected = $v2 ? array_sum(array_map(static fn (array $r): int => (int) $r['families_affected'], $rows)) : 0; ?>
+    <p class="activity-history-meta"><?= e((string) count($rows)) ?> assessment<?= count($rows) === 1 ? '' : 's' ?><?php if ($v2): ?> · <strong><?= e(disaster_hectares($hectares)) ?></strong> of crops affected · <strong><?= e(disaster_peso($value)) ?></strong> estimated damage<?php endif; ?> · houses <strong><?= e(number_format($partial)) ?></strong> partially / <strong><?= e(number_format($totally)) ?></strong> totally damaged<?php if ($v2): ?> · <strong><?= e(number_format($affected)) ?></strong> famil<?= $affected === 1 ? 'y' : 'ies' ?> affected<?php endif; ?></p>
     <?php if ($rows === []): ?>
         <div class="dashboard-empty-state"><?= $state['incident'] !== null || $state['area'] !== null || $state['archived'] ? 'No matching assessments found.' : 'No damage assessments yet. Select Add Assessment after an incident.' ?></div>
     <?php else: ?>
@@ -52,8 +60,8 @@ $render_results = static function () use ($rows, $state, $other, $actions): void
                     <tr>
                         <td class="resident-name drr-nowrap"><?= e($row['reference_no']) ?></td>
                         <td><?= e($row['area_name']) ?></td>
-                        <td class="drr-nowrap"><?= e(number_format((int) $row['houses_partial'])) ?> / <?= e(number_format((int) $row['houses_total'])) ?></td>
-                        <td class="drr-notes"><?= $other($row) !== '' ? e($other($row)) : '<span class="activity-detail-muted">None recorded</span>' ?></td>
+                        <td class="drr-nowrap"><?= e(number_format((int) $row['houses_partial'])) ?> / <?= e(number_format((int) $row['houses_total'])) ?><?= $families($row) ?></td>
+                        <td class="drr-notes"><?= $other($row) ?></td>
                         <td class="drr-nowrap"><?= e(disaster_format_date($row['assessed_on'])) ?></td>
                         <td><?= $actions($row) ?></td>
                     </tr>
@@ -65,8 +73,8 @@ $render_results = static function () use ($rows, $state, $other, $actions): void
             <?php foreach ($rows as $row): ?>
                 <li class="resident-card">
                     <div class="resident-card-top"><strong><?= e($row['reference_no'] . ' · ' . $row['area_name']) ?></strong><span class="drr-muted"><?= e(disaster_format_date($row['assessed_on'])) ?></span></div>
-                    <p>Houses: <?= e(number_format((int) $row['houses_partial'])) ?> partial / <?= e(number_format((int) $row['houses_total'])) ?> total</p>
-                    <?php if ($other($row) !== ''): ?><p><?= e($other($row)) ?></p><?php endif; ?>
+                    <p>Houses: <?= e(number_format((int) $row['houses_partial'])) ?> partial / <?= e(number_format((int) $row['houses_total'])) ?> total<?= $families($row) ?></p>
+                    <?php if (disaster_damage_lines($row) !== []): ?><div><?= $other($row) ?></div><?php endif; ?>
                     <?= $actions($row) ?>
                 </li>
             <?php endforeach; ?>
@@ -84,7 +92,7 @@ require __DIR__ . '/layout/header.php';
 <div class="app-shell"><?php require __DIR__ . '/layout/sidebar.php'; ?><div class="app-main"><?php require __DIR__ . '/layout/topbar.php'; ?>
 <main class="content">
     <div class="page-heading">
-        <div><h1>Disaster Management</h1><p>Damage to houses, roads, bridges, crops and public facilities per incident and area.</p></div>
+        <div><h1>Disaster Management</h1><p>Damage to houses, crops, livestock, roads, bridges and public facilities per incident and area.</p></div>
         <?php if ($ready && $can_manage): ?><div class="resident-detail-actions"><a class="btn btn-primary announcements-new-btn" href="disaster_damage_form.php<?= $state['incident'] ? '?incident=' . e((string) $state['incident']) : '' ?>">Add Assessment</a></div><?php endif; ?>
     </div>
     <?= disaster_tabs('damage') ?>

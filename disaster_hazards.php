@@ -5,7 +5,7 @@ require_once __DIR__ . '/includes/live_search.php';
 disaster_require_view();
 $connection = db();
 
-// Risk Map: for each Purok, the hazards recorded by the BDRRMC, the families living there (from Households) and the
+// Risk Profile: for each Purok, the hazards recorded by the BDRRMC, the families living there (from Households) and the
 // vulnerable residents (from Residents), then the list of hazard-prone areas. Families are counted automatically;
 // nothing but the hazards is typed in. Kagawad and the System Administrator manage the hazards; the Secretary
 // views only. Health Workers, the Treasurer and residents use Disaster Info instead.
@@ -16,7 +16,10 @@ $risk = $ready ? disaster_risk_by_purok($connection) : [];
 
 // Hazard-prone areas: search, hazard type, risk level, area and (managers) Archived; highest risk first.
 $state = ['q' => mb_substr(residents_collapse((string) ($_GET['q'] ?? '')), 0, 100), 'hazard' => (string) ($_GET['hazard'] ?? ''), 'risk' => (string) ($_GET['risk'] ?? ''), 'area' => filter_var($_GET['area'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: null, 'archived' => $can_manage && (string) ($_GET['archived'] ?? '') === '1'];
-if (!array_key_exists($state['hazard'], disaster_hazard_types())) $state['hazard'] = '';
+if (!array_key_exists($state['hazard'], disaster_hazard_type_labels())) $state['hazard'] = '';
+// Filter choices: the offered types, plus Storm surge only while entries still use it (or it is the chosen filter).
+$hazard_filter = disaster_hazard_types();
+if ($ready && ($state['hazard'] === 'storm_surge' || (int) $connection->query("SELECT COUNT(*) FROM drr_hazard_areas WHERE hazard_type = 'storm_surge'")->fetchColumn() > 0)) $hazard_filter['storm_surge'] = 'Storm surge';
 if (!array_key_exists($state['risk'], disaster_risk_levels())) $state['risk'] = '';
 $hazards = [];
 if ($ready) {
@@ -87,21 +90,21 @@ $render_results = static function () use ($hazards, $filtered, $actions, $famili
 if ($ready && live_search_is_request()) live_search_respond($render_results);
 
 $areas = $ready ? disaster_areas($connection, null, true) : [];
-$page_title = 'Risk Map'; $active_page = 'disaster';
+$page_title = 'Risk Profile'; $active_page = 'disaster';
 $page_styles = ['assets/css/disaster.css'];
 require __DIR__ . '/layout/header.php';
 ?>
 <div class="app-shell"><?php require __DIR__ . '/layout/sidebar.php'; ?><div class="app-main"><?php require __DIR__ . '/layout/topbar.php'; ?>
 <main class="content">
     <div class="page-heading">
-        <div><h1>Disaster Management</h1><p>Risk Map: the hazards, families and vulnerable residents of each Purok.<?= $can_manage ? '' : ' View only.' ?></p></div>
+        <div><h1>Disaster Management</h1><p>Risk Profile: the hazards, families and vulnerable residents of each Purok.<?= $can_manage ? '' : ' View only.' ?></p></div>
         <?php if ($ready && $can_manage): ?><div class="resident-detail-actions"><a class="btn btn-primary announcements-new-btn" href="disaster_hazard_form.php">Add Hazard Area</a></div><?php endif; ?>
     </div>
     <?= disaster_tabs('risk') ?>
     <?php if ($success = flash('disaster_success')): ?><div class="announcement-flash" role="status"><?= e($success) ?></div><?php endif; ?>
     <?php if ($failure = flash('disaster_error')): ?><div class="dashboard-status warning" role="alert"><?= e($failure) ?></div><?php endif; ?>
     <?php if (!$ready): ?>
-        <div class="dashboard-status warning" role="status">The Risk Map needs its database tables first. No records have been changed.</div>
+        <div class="dashboard-status warning" role="status">The Risk Profile needs its database tables first. No records have been changed.</div>
     <?php else: ?>
         <section class="dashboard-panel resident-list-panel">
             <div class="drr-results-head">
@@ -110,12 +113,12 @@ require __DIR__ . '/layout/header.php';
             </div>
             <div class="resident-table-wrap">
                 <table class="resident-table drr-table">
-                    <thead><tr><th scope="col">Purok</th><th scope="col">Hazards</th><th scope="col">Families</th><th scope="col">Vulnerable Residents</th><?php if ($can_view_names): ?><th scope="col" class="drr-actions-head">Names</th><?php endif; ?></tr></thead>
+                    <thead><tr><th scope="col">Purok</th><th scope="col">Hazards</th><th scope="col">Families</th><th scope="col">Vulnerable Residents</th><?php if ($can_view_names): ?><th scope="col" class="drr-actions-head">Actions</th><?php endif; ?></tr></thead>
                     <tbody>
                     <?php foreach ($risk as $purok => $entry): ?>
                         <tr>
                             <td class="resident-name"><?= e($entry['label']) ?></td>
-                            <td><?= $entry['hazards'] === [] ? '<span class="activity-detail-muted">None recorded</span>' : implode(' ', array_map(static fn (array $h): string => '<span class="drr-sub-inline">' . e(disaster_hazard_label($h)) . ' ' . disaster_risk_badge($h['risk_level']) . '</span>', $entry['hazards'])) ?></td>
+                            <td><?= $entry['hazards'] === [] ? '<span class="activity-detail-muted">None recorded</span>' : implode(' ', array_map(static fn (array $h): string => '<span class="drr-sub-inline"><span class="drr-risk drr-risk-' . e((string) $h['risk_level']) . '">' . e(disaster_hazard_label($h) . ' (' . (disaster_risk_levels()[$h['risk_level']] ?? ucfirst((string) $h['risk_level'])) . ')') . '</span></span>', $entry['hazards'])) ?></td>
                             <td><?= e(number_format($entry['families'])) ?></td>
                             <td><?= $entry['vulnerable_total'] === 0 ? '<span class="activity-detail-muted">None</span>' : e((string) $entry['vulnerable_total']) . ' <span class="drr-muted">(' . e(disaster_vulnerable_summary($entry['vulnerable'])) . ')</span>' ?></td>
                             <?php if ($can_view_names): ?><td><div class="management-actions drr-actions"><a class="btn btn-sm btn-outline-primary" href="disaster_vulnerable.php?purok=<?= e((string) $purok) ?>">View</a><a class="btn btn-sm btn-outline-secondary" href="disaster_vulnerable_print.php?purok=<?= e((string) $purok) ?>" target="_blank" rel="noopener">Print</a></div></td><?php endif; ?>
@@ -131,7 +134,7 @@ require __DIR__ . '/layout/header.php';
             <h2 class="drr-section-title">Hazard-prone Areas</h2>
             <form class="resident-filters drr-filters" method="get" action="disaster_hazards.php" data-live-search data-live-target="#drr-hazard-results">
                 <div class="resident-filter-group resident-filter-search"><label class="activity-filter-label" for="hazard-search">Search</label><input class="activity-filter-input" type="search" id="hazard-search" name="q" value="<?= e($state['q']) ?>" maxlength="100" placeholder="Area or notes" autocomplete="off" data-live-query></div>
-                <div class="resident-filter-group"><label class="activity-filter-label" for="hazard-type">Hazard</label><select class="activity-filter-select" id="hazard-type" name="hazard"><option value="">All</option><?php foreach (disaster_hazard_types() as $value => $label): ?><option value="<?= e($value) ?>" <?= $state['hazard'] === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select></div>
+                <div class="resident-filter-group"><label class="activity-filter-label" for="hazard-type">Hazard</label><select class="activity-filter-select" id="hazard-type" name="hazard"><option value="">All</option><?php foreach ($hazard_filter as $value => $label): ?><option value="<?= e($value) ?>" <?= $state['hazard'] === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select></div>
                 <div class="resident-filter-group"><label class="activity-filter-label" for="hazard-risk">Risk Level</label><select class="activity-filter-select" id="hazard-risk" name="risk"><option value="">All</option><?php foreach (disaster_risk_levels() as $value => $label): ?><option value="<?= e($value) ?>" <?= $state['risk'] === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select></div>
                 <div class="resident-filter-group"><label class="activity-filter-label" for="hazard-area">Area</label><select class="activity-filter-select" id="hazard-area" name="area"><option value="">All</option><?php foreach ($areas as $area): ?><option value="<?= e((string) $area['id']) ?>" <?= $state['area'] === (int) $area['id'] ? 'selected' : '' ?>><?= e($area['name']) ?><?= (int) $area['is_active'] === 1 ? '' : ' (inactive)' ?></option><?php endforeach; ?></select></div>
                 <?php if ($can_manage): ?><div class="resident-filter-group"><label class="activity-filter-label" for="hazard-archived">Show</label><select class="activity-filter-select" id="hazard-archived" name="archived"><option value="">Current</option><option value="1" <?= $state['archived'] ? 'selected' : '' ?>>Archived</option></select></div><?php endif; ?>

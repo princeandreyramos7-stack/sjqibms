@@ -25,7 +25,7 @@ try {
         accounts_audit($connection, $id, 'account_status_changed', ['name' => $account['name'], 'status_from' => $account['status'], 'status_to' => 'suspended']);
         $message = $account['name'] . ' was suspended and can no longer sign in.';
     } elseif ($action === 'activate') {
-        if (!$can['activate']) throw new RuntimeException($account['role'] === 'resident' && $account['resident_id'] === null ? 'This resident account is not linked to a resident profile yet, so it cannot be activated here.' : 'This account cannot be activated here.');
+        if (!$can['activate']) throw new RuntimeException($account['role'] === 'resident' && $account['resident_id'] === null ? 'This resident account is not linked to a resident profile yet, so it cannot be activated here.' : ($can['resident_gone'] ? 'This resident is ' . strtolower(residents_status_labels()[$account['resident_status']] ?? $account['resident_status']) . ', so the login account stays suspended. Change the resident status in Residents first if they are back.' : 'This account cannot be activated here.'));
         if (in_array($account['role'], accounts_single_holder_roles(), true)) {
             $connection->query("SELECT id FROM users WHERE role IN ('treasurer', 'punong_barangay') FOR UPDATE")->fetchAll();
             $holder = accounts_role_holder($connection, $account['role'], $id);

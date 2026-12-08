@@ -31,8 +31,9 @@ function disaster_prep_kinds(): array
 // Map holds the hazard-prone areas and the vulnerable residents per Purok. Alerts were removed (Announcements are used).
 function disaster_tabs(string $active): string
 {
-    $active = ['evacuation' => 'records', 'damage' => 'records', 'hazards' => 'risk', 'vulnerable' => 'risk'][$active] ?? $active;
-    $tabs = ['records' => ['disaster.php', 'Incidents'], 'risk' => ['disaster_hazards.php', 'Risk Map'], 'centers' => ['disaster_centers.php', 'Evacuation Centers'], 'contacts' => ['disaster_contacts.php', 'BDRRMC & Hotlines']];
+    // Pages without a tab of their own highlight the tab they belong to: Damage → Incidents, Vulnerable list → Risk Profile.
+    $active = ['evacuation' => 'evacuees', 'damage' => 'records', 'hazards' => 'risk', 'vulnerable' => 'risk'][$active] ?? $active;
+    $tabs = ['records' => ['disaster.php', 'Incidents'], 'risk' => ['disaster_hazards.php', 'Risk Profile'], 'centers' => ['disaster_centers.php', 'Evacuation Centers'], 'evacuees' => ['disaster_evacuation.php', 'Evacuees'], 'contacts' => ['disaster_contacts.php', 'BDRRMC & Hotlines']];
     $html = '<nav class="announcement-tabs page-tabs drr-tabs" aria-label="Disaster Management sections">';
     foreach ($tabs as $key => [$href, $label]) $html .= '<a class="announcement-tab' . ($key === $active ? ' active" aria-current="page' : '') . '" href="' . e($href) . '">' . e($label) . '</a>';
     return $html . '</nav>';
@@ -40,30 +41,112 @@ function disaster_tabs(string $active): string
 
 // ── Labels ─────────────────────────────────────────────────────────────────────
 
+// Standby (ready, not open yet), Open, Full and Closed. Full is not chosen by staff: it is shown automatically when the
+// persons checked in reach the capacity (disaster_center_effective_status).
 function disaster_center_statuses(): array
 {
-    return ['open' => 'Open', 'closed' => 'Closed', 'full' => 'Full'];
+    return ['standby' => 'Standby', 'open' => 'Open', 'full' => 'Full', 'closed' => 'Closed'];
+}
+
+// Statuses staff can set on the form (Standby needs migration 20261206_drr_center_standby_facilities.sql).
+function disaster_center_manual_statuses(): array
+{
+    $statuses = ['standby' => 'Standby', 'open' => 'Open', 'closed' => 'Closed'];
+    if (!disaster_centers_v2_ready()) unset($statuses['standby']);
+    return $statuses;
+}
+
+function disaster_centers_v2_ready(): bool
+{
+    static $ready = null;
+    if ($ready === null) $ready = (int) db()->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'drr_evacuation_centers' AND ((COLUMN_NAME = 'status' AND COLUMN_TYPE LIKE '%standby%') OR COLUMN_NAME IN ('has_pwd_access', 'has_first_aid', 'has_women_area', 'has_generator'))")->fetchColumn() === 5;
+    return $ready;
+}
+
+// Status to show: an Open (or already Full) center whose occupants reach the capacity is Full; a Full center with space
+// again is Open. Standby and Closed are shown as set.
+function disaster_center_effective_status(array $center, int $persons): string
+{
+    $status = (string) $center['status'];
+    if (!in_array($status, ['open', 'full'], true)) return $status;
+    return $persons >= (int) $center['capacity'] ? 'full' : 'open';
 }
 
 function disaster_center_status_badge(string $status): string
 {
-    $tone = ['open' => 'active', 'closed' => 'inactive', 'full' => 'deceased'][$status] ?? 'inactive';
+    $tone = ['standby' => 'pending', 'open' => 'active', 'closed' => 'inactive', 'full' => 'deceased'][$status] ?? 'inactive';
     return '<span class="resident-status resident-status-' . e($tone) . '">' . e(disaster_center_statuses()[$status] ?? ucfirst($status)) . '</span>';
 }
 
 function disaster_facilities(): array
 {
-    return ['has_toilets' => 'Toilets', 'has_water' => 'Water', 'has_electricity' => 'Electricity', 'has_kitchen' => 'Kitchen'];
+    $facilities = ['has_toilets' => 'Toilets', 'has_water' => 'Water', 'has_electricity' => 'Electricity', 'has_kitchen' => 'Kitchen'];
+    if (disaster_centers_v2_ready()) $facilities += ['has_pwd_access' => 'PWD ramp/accessible', 'has_first_aid' => 'First aid area', 'has_women_area' => 'Separate area for women & lactating mothers', 'has_generator' => 'Generator'];
+    return $facilities;
 }
 
+// Names typed in lowercase or ALL CAPS become Title Case ("jamil tabuyo" → "Jamil Tabuyo"); words already written with
+// capitals (BDRRMC, McArthur) are kept, and small joining words (of, and, sa, ng) stay lowercase inside a name.
+function disaster_title_case(string $value): string
+{
+    $value = residents_collapse($value);
+    if ($value === '') return '';
+    $all_caps = mb_strtoupper($value) === $value;
+    $words = explode(' ', $value);
+    foreach ($words as $index => $word) {
+        $lower = mb_strtolower($word);
+        if (!$all_caps && $word !== $lower) continue;
+        if ($index > 0 && in_array($lower, ['of', 'and', 'the', 'at', 'in', 'for', 'sa', 'ng'], true)) { $words[$index] = $lower; continue; }
+        $words[$index] = preg_replace_callback("/(^|[(\-'.\/])(\p{Ll})/u", static fn (array $m): string => $m[1] . mb_strtoupper($m[2]), $lower) ?? $word;
+    }
+    return implode(' ', $words);
+}
+
+// PH mobile number in the stored form 09XXXXXXXXX ("0970 711 2132", "+63 970 711 2132" and "9707112132" are accepted);
+// null when it is not a PH mobile number.
+function disaster_ph_mobile(string $value): ?string
+{
+    $digits = preg_replace('/\D/', '', $value) ?? '';
+    if (strlen($digits) === 12 && str_starts_with($digits, '63')) $digits = '0' . substr($digits, 2);
+    elseif (strlen($digits) === 10 && str_starts_with($digits, '9')) $digits = '0' . $digits;
+    return preg_match('/^09\d{9}$/', $digits) ? $digits : null;
+}
+
+// "09707112132" → tappable "0970 711 2132"; other numbers are shown as stored.
+function disaster_mobile_link(?string $number): string
+{
+    $mobile = disaster_ph_mobile((string) $number);
+    if ($mobile === null) return disaster_tel_link($number);
+    return '<a class="activity-detail-link drr-nowrap" href="tel:+63' . e(substr($mobile, 1)) . '">' . e(substr($mobile, 0, 4) . ' ' . substr($mobile, 4, 3) . ' ' . substr($mobile, 7)) . '</a>';
+}
+
+// Every hazard label, including types no longer offered, so older entries still display (Storm surge: the barangay is
+// inland, Quirino, Isabela). Same list as the incident records (disaster_record_hazards).
+function disaster_hazard_type_labels(): array
+{
+    return ['typhoon' => 'Typhoon/Strong wind', 'flood' => 'Flood', 'landslide' => 'Rain-induced landslide', 'fire' => 'Fire', 'earthquake' => 'Earthquake', 'drought' => 'Drought/El Niño', 'other' => 'Other', 'storm_surge' => 'Storm surge'];
+}
+
+// Typhoon, Earthquake and Drought need migration 20261205_drr_hazard_types.sql (new values of the hazard_type column).
+function disaster_hazard_types_ready(): bool
+{
+    static $ready = null;
+    if ($ready === null) $ready = (int) db()->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'drr_hazard_areas' AND COLUMN_NAME = 'hazard_type' AND COLUMN_TYPE LIKE '%typhoon%'")->fetchColumn() === 1;
+    return $ready;
+}
+
+// Hazard types offered on the form and the filter.
 function disaster_hazard_types(): array
 {
-    return ['flood' => 'Flood', 'landslide' => 'Landslide', 'storm_surge' => 'Storm surge', 'fire' => 'Fire', 'other' => 'Other'];
+    $offered = disaster_hazard_type_labels();
+    unset($offered['storm_surge']);
+    if (!disaster_hazard_types_ready()) unset($offered['typhoon'], $offered['earthquake'], $offered['drought']);
+    return $offered;
 }
 
 function disaster_hazard_label(array $hazard): string
 {
-    return $hazard['hazard_type'] === 'other' && $hazard['hazard_other'] ? 'Other — ' . $hazard['hazard_other'] : (disaster_hazard_types()[$hazard['hazard_type']] ?? $hazard['hazard_type']);
+    return $hazard['hazard_type'] === 'other' && $hazard['hazard_other'] ? 'Other — ' . $hazard['hazard_other'] : (disaster_hazard_type_labels()[$hazard['hazard_type']] ?? $hazard['hazard_type']);
 }
 
 function disaster_risk_levels(): array
@@ -76,27 +159,94 @@ function disaster_risk_badge(string $level): string
     return '<span class="drr-risk drr-risk-' . e($level) . '">' . e(disaster_risk_levels()[$level] ?? ucfirst($level)) . '</span>';
 }
 
+// BDRRMC v2 (migration 20261206_drr_bdrrmc): BDRRMC position, thematic area, trainings, the member picked from
+// Residents / Officials, more roles and hotline categories, and the BDRRMC settings. Before it, the old form is kept.
+function disaster_bdrrmc_ready(PDO $connection): bool
+{
+    static $ready = null;
+    if ($ready === null) {
+        $columns = (int) $connection->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'drr_contacts' AND COLUMN_NAME IN ('resident_id', 'personnel_id', 'bdrrmc_position', 'thematic_area', 'trainings')")->fetchColumn();
+        $settings = (int) $connection->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'drr_settings'")->fetchColumn();
+        $ready = $columns === 5 && $settings === 1;
+    }
+    return $ready;
+}
+
 function disaster_member_roles(): array
 {
-    return ['rescue' => 'Rescue', 'relief' => 'Relief', 'medical' => 'Medical', 'communication' => 'Communication', 'security' => 'Security', 'other' => 'Other'];
+    $roles = ['rescue' => 'Rescue', 'relief' => 'Relief', 'medical' => 'Medical', 'communication' => 'Communication', 'security' => 'Security'];
+    if (disaster_bdrrmc_ready(db())) $roles += ['evacuation' => 'Evacuation / Camp Management', 'early_warning' => 'Early Warning'];
+    return $roles + ['other' => 'Other'];
 }
 
 function disaster_hotline_categories(): array
 {
-    return ['mdrrmo' => 'MDRRMO', 'bfp' => 'Fire (BFP)', 'pnp' => 'Police (PNP)', 'hospital' => 'Hospital / Health', 'other' => 'Other'];
+    $categories = ['mdrrmo' => 'MDRRMO', 'bfp' => 'Fire (BFP)', 'pnp' => 'Police (PNP)', 'hospital' => 'Hospital / Health'];
+    if (disaster_bdrrmc_ready(db())) $categories += ['rhu' => 'Rural Health Unit', 'red_cross' => 'Red Cross', 'electric_coop' => 'Electric Cooperative'];
+    return $categories + ['other' => 'Other'];
+}
+
+// BDRRMC positions, Chairperson first (the list order).
+function disaster_bdrrmc_positions(): array
+{
+    return ['chairperson' => 'Chairperson', 'vice_chairperson' => 'Vice Chairperson', 'team_leader' => 'Team Leader', 'secretary' => 'Secretary', 'member' => 'Member'];
+}
+
+// The four thematic areas of RA 10121 (the NDRRM framework), in order.
+function disaster_thematic_areas(): array
+{
+    return ['prevention_mitigation' => 'Prevention & Mitigation', 'preparedness' => 'Preparedness', 'response' => 'Response', 'recovery_rehabilitation' => 'Recovery & Rehabilitation'];
+}
+
+// ORDER BY expressions that follow the label lists above (unknown / NULL values last).
+function disaster_field_order(string $column, array $keys): string
+{
+    return 'FIELD(' . $column . ', ' . implode(', ', array_map(static fn (string $key): string => "'" . $key . "'", array_keys($keys))) . ') = 0, FIELD(' . $column . ', ' . implode(', ', array_map(static fn (string $key): string => "'" . $key . "'", array_keys($keys))) . ')';
+}
+
+// BDRRMC settings: EO / Resolution that created the BDRRMC (number and date) and its Chairperson (Punong Barangay).
+function disaster_bdrrmc_setting_labels(): array
+{
+    return ['bdrrmc_order_no' => 'EO / Resolution No.', 'bdrrmc_order_date' => 'Date issued', 'bdrrmc_chairperson' => 'Chairperson (Punong Barangay)'];
+}
+
+function disaster_bdrrmc_settings(PDO $connection): array
+{
+    $settings = array_fill_keys(array_keys(disaster_bdrrmc_setting_labels()), '');
+    if (!disaster_bdrrmc_ready($connection)) return $settings;
+    $statement = $connection->query("SELECT s.setting_key, s.setting_value, s.updated_at, u.name AS updated_by_name FROM drr_settings s LEFT JOIN users u ON u.id = s.updated_by WHERE s.setting_key LIKE 'bdrrmc\\_%'");
+    $updated = null;
+    foreach ($statement->fetchAll() as $row) {
+        if (!array_key_exists($row['setting_key'], $settings)) continue;
+        $settings[$row['setting_key']] = (string) $row['setting_value'];
+        if ($row['setting_value'] !== null && ($updated === null || $row['updated_at'] > $updated['at'])) $updated = ['at' => $row['updated_at'], 'by' => $row['updated_by_name']];
+    }
+    $settings['updated'] = $updated;
+    return $settings;
+}
+
+// The current Punong Barangay from Officials, suggested as the Chairperson when none is saved yet.
+function disaster_punong_barangay(PDO $connection): string
+{
+    try {
+        $name = $connection->query("SELECT full_name FROM barangay_personnel WHERE status = 'active' AND (position LIKE '%Punong Barangay%' OR position LIKE '%Barangay Captain%' OR position LIKE '%Chairman%') ORDER BY id LIMIT 1")->fetchColumn();
+        return is_string($name) ? $name : '';
+    } catch (PDOException) {
+        return '';
+    }
 }
 
 // ── Shared lists for the hotline poster and the residents' Disaster Info page ─────────────────────────────────
 // Current (not archived) evacuation centers, open first, then full, then closed.
 function disaster_current_centers(PDO $connection): array
 {
-    return $connection->query("SELECT c.*, a.name AS area_name FROM drr_evacuation_centers c LEFT JOIN drr_areas a ON a.id = c.area_id WHERE c.archived_at IS NULL ORDER BY FIELD(c.status, 'open', 'full', 'closed'), c.name")->fetchAll();
+    return $connection->query("SELECT c.*, a.name AS area_name FROM drr_evacuation_centers c LEFT JOIN drr_areas a ON a.id = c.area_id WHERE c.archived_at IS NULL ORDER BY FIELD(c.status, 'open', 'full', 'standby', 'closed'), c.name")->fetchAll();
 }
 
 // Current (not archived) emergency hotlines by category.
 function disaster_current_hotlines(PDO $connection): array
 {
-    return $connection->query("SELECT id, name, hotline_category, contact_number, alternate_number, notes FROM drr_contacts WHERE contact_type = 'hotline' AND archived_at IS NULL ORDER BY FIELD(hotline_category, 'mdrrmo', 'bfp', 'pnp', 'hospital', 'other'), name")->fetchAll();
+    return $connection->query("SELECT id, name, hotline_category, contact_number, alternate_number, notes FROM drr_contacts WHERE contact_type = 'hotline' AND archived_at IS NULL ORDER BY " . disaster_field_order('hotline_category', disaster_hotline_categories()) . ', name')->fetchAll();
 }
 
 // A number as a tap-to-call link (digits and a leading + only in the href).
@@ -200,17 +350,17 @@ function disaster_prep_save(PDO $connection, string $kind, array $fields, array 
 
 function disaster_center_fields(): array
 {
-    return ['name', 'address', 'area_id', 'capacity', 'has_toilets', 'has_water', 'has_electricity', 'has_kitchen', 'contact_person', 'contact_number', 'status'];
+    return array_merge(['name', 'address', 'area_id', 'capacity'], array_keys(disaster_facilities()), ['contact_person', 'contact_number', 'status']);
 }
 
 function disaster_center_validate(PDO $connection, array $input, ?array $existing = null): array
 {
     $values = [
-        'name' => residents_collapse($input['name'] ?? ''),
+        'name' => disaster_title_case(is_string($input['name'] ?? null) ? $input['name'] : ''),
         'address' => residents_collapse($input['address'] ?? ''),
         'area_id' => trim((string) ($input['area_id'] ?? '')),
         'capacity' => trim((string) ($input['capacity'] ?? '')),
-        'contact_person' => residents_collapse($input['contact_person'] ?? ''),
+        'contact_person' => disaster_title_case(is_string($input['contact_person'] ?? null) ? $input['contact_person'] : ''),
         'contact_number' => residents_collapse($input['contact_number'] ?? ''),
         'status' => (string) ($input['status'] ?? ''),
     ];
@@ -224,8 +374,14 @@ function disaster_center_validate(PDO $connection, array $input, ?array $existin
     if ($capacity === false) $errors['capacity'] = 'Enter the capacity in persons (1 to 10,000).';
     else $values['capacity'] = $capacity;
     if ($error = disaster_person_name_error($values['contact_person'], false, 'contact person\'s name')) $errors['contact_person'] = $error;
-    if ($error = disaster_phone_error($values['contact_number'], false)) $errors['contact_number'] = $error;
-    if (!array_key_exists($values['status'], disaster_center_statuses())) $errors['status'] = 'Select a status.';
+    if ($values['contact_number'] !== '') {
+        $mobile = disaster_ph_mobile($values['contact_number']);
+        if ($mobile === null) $errors['contact_number'] = 'Enter a PH mobile number: 11 digits starting with 09 (for example 0917 123 4567).';
+        else $values['contact_number'] = $mobile;
+    }
+    // Full is automatic; a center already marked Full by the check-in keeps it when nothing else is chosen.
+    $allowed = disaster_center_manual_statuses() + (($existing['status'] ?? '') === 'full' ? ['full' => 'Full'] : []);
+    if (!array_key_exists($values['status'], $allowed)) $errors['status'] = 'Select a status.';
     foreach (['contact_person', 'contact_number'] as $nullable) if ($values[$nullable] === '') $values[$nullable] = null;
     return ['values' => $values, 'errors' => $errors];
 }
@@ -250,7 +406,9 @@ function disaster_hazard_validate(PDO $connection, array $input, ?array $existin
     $errors = [];
     [$values['area_id'], $area_error] = disaster_area_error($connection, $values['area_id'], isset($existing['area_id']) ? (int) $existing['area_id'] : null);
     if ($area_error) $errors['area_id'] = $area_error;
-    if (!array_key_exists($values['hazard_type'], disaster_hazard_types())) $errors['hazard_type'] = 'Select a hazard type.';
+    // A type no longer offered (Storm surge) is accepted only on the entry that already has it.
+    $allowed = disaster_hazard_types() + (($existing['hazard_type'] ?? '') === 'storm_surge' ? ['storm_surge' => 'Storm surge'] : []);
+    if (!array_key_exists($values['hazard_type'], $allowed)) $errors['hazard_type'] = 'Select a hazard type.';
     elseif ($values['hazard_type'] === 'other' && (mb_strlen($values['hazard_other']) < 3 || mb_strlen($values['hazard_other']) > 100)) $errors['hazard_other'] = 'Describe the hazard when "Other" is selected (3 to 100 characters).';
     if ($values['hazard_type'] !== 'other') $values['hazard_other'] = '';
     if (!array_key_exists($values['risk_level'], disaster_risk_levels())) $errors['risk_level'] = 'Select a risk level.';
@@ -269,13 +427,38 @@ function disaster_hazard_validate(PDO $connection, array $input, ?array $existin
 
 // ── BDRRMC members and hotlines ────────────────────────────────────────────────
 
-function disaster_contact_fields(): array
+function disaster_contact_fields(?PDO $connection = null): array
 {
-    return ['contact_type', 'name', 'member_role', 'hotline_category', 'position', 'contact_number', 'alternate_number', 'notes'];
+    $fields = ['contact_type', 'name', 'member_role', 'hotline_category', 'position', 'contact_number', 'alternate_number', 'notes'];
+    if ($connection !== null && disaster_bdrrmc_ready($connection)) $fields = array_merge($fields, ['resident_id', 'personnel_id', 'bdrrmc_position', 'thematic_area', 'trainings']);
+    return $fields;
 }
 
-function disaster_contact_validate(array $input): array
+// The member picked in the form: an active resident or an active official (Officials). Returns
+// ['resident_id', 'personnel_id', 'name', 'contact_number'], or null when the pick is no longer valid.
+// $current keeps the record's own link valid on edit even when that person is no longer active.
+function disaster_contact_person(PDO $connection, string $kind, int $id, ?array $current = null): ?array
 {
+    if ($kind === 'resident') {
+        $statement = $connection->prepare('SELECT id, first_name, middle_name, last_name, suffix, contact_number, status FROM residents WHERE id = :id LIMIT 1');
+        $statement->execute(['id' => $id]);
+        $row = $statement->fetch();
+        if (!$row || ($row['status'] !== 'active' && (int) ($current['resident_id'] ?? 0) !== $id)) return null;
+        return ['resident_id' => (int) $row['id'], 'personnel_id' => null, 'name' => residents_full_name($row), 'contact_number' => (string) $row['contact_number']];
+    }
+    if ($kind === 'personnel') {
+        $statement = $connection->prepare('SELECT id, full_name, contact_number, status FROM barangay_personnel WHERE id = :id LIMIT 1');
+        $statement->execute(['id' => $id]);
+        $row = $statement->fetch();
+        if (!$row || ($row['status'] === 'inactive' && (int) ($current['personnel_id'] ?? 0) !== $id)) return null;
+        return ['resident_id' => null, 'personnel_id' => (int) $row['id'], 'name' => residents_collapse((string) $row['full_name']), 'contact_number' => (string) $row['contact_number']];
+    }
+    return null;
+}
+
+function disaster_contact_validate(array $input, ?PDO $connection = null, ?array $record = null): array
+{
+    $v2 = $connection !== null && disaster_bdrrmc_ready($connection);
     $values = [
         'contact_type' => (string) ($input['contact_type'] ?? ''),
         'name' => residents_collapse($input['name'] ?? ''),
@@ -286,22 +469,45 @@ function disaster_contact_validate(array $input): array
         'alternate_number' => residents_collapse($input['alternate_number'] ?? ''),
         'notes' => residents_collapse($input['notes'] ?? ''),
     ];
+    if ($v2) $values += [
+        'resident_id' => ctype_digit((string) ($input['resident_id'] ?? '')) ? (string) $input['resident_id'] : '',
+        'personnel_id' => ctype_digit((string) ($input['personnel_id'] ?? '')) ? (string) $input['personnel_id'] : '',
+        'bdrrmc_position' => (string) ($input['bdrrmc_position'] ?? ''),
+        'thematic_area' => (string) ($input['thematic_area'] ?? ''),
+        'trainings' => residents_collapse($input['trainings'] ?? ''),
+    ];
     $errors = [];
     if (!in_array($values['contact_type'], ['member', 'hotline'], true)) $errors['contact_type'] = 'Select Member or Hotline.';
     if ($values['contact_type'] === 'member') {
-        if ($error = disaster_person_name_error($values['name'], true, 'member\'s name')) $errors['name'] = $error;
-        if (!array_key_exists($values['member_role'], disaster_member_roles())) $errors['member_role'] = 'Select the member\'s role.';
+        // Picked from Residents / Officials: the name comes from that record (re-read here). Otherwise a typed name.
+        $person = null;
+        if ($v2 && $values['resident_id'] !== '') $person = disaster_contact_person($connection, 'resident', (int) $values['resident_id'], $record);
+        elseif ($v2 && $values['personnel_id'] !== '') $person = disaster_contact_person($connection, 'personnel', (int) $values['personnel_id'], $record);
+        if ($v2 && ($values['resident_id'] !== '' || $values['personnel_id'] !== '') && $person === null) {
+            $errors['name'] = 'The selected person is no longer active. Pick someone else or type the name.';
+            $values['resident_id'] = $values['personnel_id'] = '';
+        } elseif ($person !== null) {
+            $values['name'] = $person['name'];
+            $values['resident_id'] = (string) ($person['resident_id'] ?? '');
+            $values['personnel_id'] = (string) ($person['personnel_id'] ?? '');
+        }
+        if (!isset($errors['name']) && $error = disaster_person_name_error($values['name'], true, 'member\'s name')) $errors['name'] = $error;
+        if (!array_key_exists($values['member_role'], disaster_member_roles())) $errors['member_role'] = 'Select the member\'s role or team.';
+        if ($v2 && !array_key_exists($values['bdrrmc_position'], disaster_bdrrmc_positions())) $errors['bdrrmc_position'] = 'Select the member\'s BDRRMC position.';
+        if ($v2 && !array_key_exists($values['thematic_area'], disaster_thematic_areas())) $errors['thematic_area'] = 'Select the thematic area.';
+        if ($v2 && mb_strlen($values['trainings']) > 255) $errors['trainings'] = 'Keep the trainings to 255 characters.';
         $values['hotline_category'] = '';
     } else {
         if (mb_strlen($values['name']) < 2 || mb_strlen($values['name']) > 150) $errors['name'] = 'Enter the office or hotline name (2 to 150 characters).';
         if ($values['contact_type'] === 'hotline' && !array_key_exists($values['hotline_category'], disaster_hotline_categories())) $errors['hotline_category'] = 'Select a category.';
         $values['member_role'] = '';
+        if ($v2) foreach (['resident_id', 'personnel_id', 'bdrrmc_position', 'thematic_area', 'trainings'] as $member_only) $values[$member_only] = '';
     }
     if (mb_strlen($values['position']) > 100) $errors['position'] = 'Keep the position to 100 characters.';
     if ($error = disaster_phone_error($values['contact_number'], true)) $errors['contact_number'] = $error;
     if ($error = disaster_phone_error($values['alternate_number'], false, 'alternate number')) $errors['alternate_number'] = $error;
     if (mb_strlen($values['notes']) > 255) $errors['notes'] = 'Keep the notes to 255 characters.';
-    foreach (['member_role', 'hotline_category', 'position', 'alternate_number', 'notes'] as $nullable) if ($values[$nullable] === '') $values[$nullable] = null;
+    foreach (['member_role', 'hotline_category', 'position', 'alternate_number', 'notes', 'resident_id', 'personnel_id', 'bdrrmc_position', 'thematic_area', 'trainings'] as $nullable) if (array_key_exists($nullable, $values) && $values[$nullable] === '') $values[$nullable] = null;
     return ['values' => $values, 'errors' => $errors];
 }
 
@@ -348,8 +554,9 @@ function disaster_vulnerable_condition(PDO $connection, string $group): string
 {
     $today = new DateTimeImmutable('today');
     return match ($group) {
-        'senior' => 'r.birth_date <= ' . $connection->quote($today->modify('-60 years')->format('Y-m-d')),
-        'under5' => 'r.birth_date > ' . $connection->quote($today->modify('-5 years')->format('Y-m-d')) . ' AND r.birth_date <= ' . $connection->quote($today->format('Y-m-d')),
+        // Age from the birth date; residents with no birth date (NULL, empty or 0000-00-00) are never counted.
+        'senior' => "r.birth_date IS NOT NULL AND r.birth_date > '1000-01-01' AND TIMESTAMPDIFF(YEAR, r.birth_date, CURDATE()) >= 60",
+        'under5' => "r.birth_date IS NOT NULL AND r.birth_date > '1000-01-01' AND r.birth_date <= CURDATE() AND TIMESTAMPDIFF(YEAR, r.birth_date, CURDATE()) < 5",
         'pwd' => 'r.is_pwd = 1',
         'solo_parent' => 'r.is_solo_parent = 1',
         'priority' => "EXISTS (SELECT 1 FROM health_records hp WHERE hp.resident_id = r.id AND hp.service = 'prenatal' AND hp.archived_at IS NULL AND hp.status <> 'cancelled' AND hp.service_date > " . $connection->quote($today->modify('-280 days')->format('Y-m-d')) . ' AND hp.service_date <= ' . $connection->quote($today->format('Y-m-d'))
@@ -442,7 +649,7 @@ function disaster_vulnerable_grouped(array $rows): array
     unset($group);
     return $groups;
 }
-// ── Risk Map: per Purok ───────────────────────────────────────────────────────
+// ── Risk Profile: per Purok ───────────────────────────────────────────────────────
 // The Purok a DRR area stands for: "Purok 3" → '3', "All Puroks" → '*', anything else (a building) → null.
 function disaster_area_purok(string $area_name): ?string
 {
@@ -464,13 +671,48 @@ function disaster_risk_by_purok(PDO $connection): array
         $puroks[$purok]['vulnerable_total']++;
         foreach ($row['vulnerable_groups'] as $group) $puroks[$purok]['vulnerable'][$group]++;
     }
-    $hazards = $connection->query("SELECT h.*, a.name AS area_name FROM drr_hazard_areas h INNER JOIN drr_areas a ON a.id = h.area_id WHERE h.archived_at IS NULL ORDER BY FIELD(h.risk_level, 'high', 'medium', 'low'), h.hazard_type")->fetchAll();
+    $hazards = $connection->query("SELECT h.*, a.name AS area_name, a.area_type, a.purok AS area_purok FROM drr_hazard_areas h INNER JOIN drr_areas a ON a.id = h.area_id WHERE h.archived_at IS NULL ORDER BY FIELD(h.risk_level, 'high', 'medium', 'low'), h.hazard_type")->fetchAll();
     foreach ($hazards as $hazard) {
-        $purok = disaster_area_purok((string) $hazard['area_name']);
-        foreach ($puroks as $key => &$entry) if ($purok === '*' || $purok === $key) $entry['hazards'][] = $hazard;
+        // The area's type decides: "All Puroks" → every Purok, a Purok area → that Purok (name used only as a fallback).
+        $purok = match ((string) $hazard['area_type']) {
+            'all_puroks' => '*',
+            'purok' => trim((string) $hazard['area_purok']) !== '' ? trim((string) $hazard['area_purok']) : disaster_area_purok((string) $hazard['area_name']),
+            default => disaster_area_purok((string) $hazard['area_name']),
+        };
+        // Purok keys such as '1' become integer array keys in PHP, so compare them as strings.
+        foreach ($puroks as $key => &$entry) if ($purok === '*' || $purok === (string) $key) $entry['hazards'][] = $hazard;
         unset($entry);
     }
     return $puroks;
+}
+
+// Capacity check for the Evacuation Centers page: total capacity of the current (not archived) centers against the
+// active residents living in Puroks with an active hazard (every Purok when a hazard covers "All Puroks").
+function disaster_capacity_check(PDO $connection): array
+{
+    $capacity = (int) $connection->query('SELECT COALESCE(SUM(capacity), 0) FROM drr_evacuation_centers WHERE archived_at IS NULL')->fetchColumn();
+    $options = residents_purok_options();
+    $hazard_puroks = [];
+    $hazards = $connection->query("SELECT a.name AS area_name, a.area_type, a.purok AS area_purok FROM drr_hazard_areas h INNER JOIN drr_areas a ON a.id = h.area_id WHERE h.archived_at IS NULL")->fetchAll();
+    foreach ($hazards as $hazard) {
+        $purok = match ((string) $hazard['area_type']) {
+            'all_puroks' => '*',
+            'purok' => trim((string) $hazard['area_purok']) !== '' ? trim((string) $hazard['area_purok']) : disaster_area_purok((string) $hazard['area_name']),
+            default => disaster_area_purok((string) $hazard['area_name']),
+        };
+        if ($purok === '*') { $hazard_puroks = array_map('strval', array_keys($options)); break; }
+        if ($purok !== null && isset($options[$purok])) $hazard_puroks[$purok] = $purok;
+    }
+    $hazard_puroks = array_values(array_unique($hazard_puroks));
+    $persons = 0;
+    if ($hazard_puroks !== []) {
+        $marks = implode(', ', array_fill(0, count($hazard_puroks), '?'));
+        $statement = $connection->prepare("SELECT COUNT(*) FROM residents WHERE status = 'active' AND purok IN ($marks)");
+        $statement->execute($hazard_puroks);
+        $persons = (int) $statement->fetchColumn();
+    }
+    sort($hazard_puroks);
+    return ['capacity' => $capacity, 'persons' => $persons, 'puroks' => array_map(static fn (string $purok): string => (string) ($options[$purok] ?? $purok), $hazard_puroks)];
 }
 
 // Families at risk for a hazard row: the families of its Purok (all Puroks for "All Puroks"); null for a building.
@@ -495,5 +737,5 @@ function disaster_report_settings(): array
 // Active residents whose birth date is missing (they cannot be classified by age).
 function disaster_vulnerable_unknown_count(PDO $connection): int
 {
-    return (int) $connection->query("SELECT COUNT(*) FROM residents WHERE status = 'active' AND (birth_date IS NULL OR birth_date > CURDATE())")->fetchColumn();
+    return (int) $connection->query("SELECT COUNT(*) FROM residents WHERE status = 'active' AND (birth_date IS NULL OR birth_date < '1000-01-01' OR birth_date > CURDATE())")->fetchColumn();
 }

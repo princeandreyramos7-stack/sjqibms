@@ -33,6 +33,12 @@
         message.textContent = text;
         message.className = `rg-message is-${tone}`;
         message.hidden = text === '';
+        // The message sits at the top of the card: bring it into view when it is off screen (for example the
+        // "today's OTP limit" reply after pressing Send OTP further down), so it is never missed.
+        if (text !== '') {
+            const box = message.getBoundingClientRect();
+            if (box.top < 0 || box.bottom > window.innerHeight) message.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
     };
     const clearErrors = () => {
         form.querySelectorAll('[data-error-for]').forEach((node) => { node.textContent = ''; });

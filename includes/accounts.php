@@ -147,3 +147,34 @@ function accounts_audit(PDO $connection, int $user_id, string $action, array $de
 {
     residents_audit($connection, 'user', $user_id, $action, $details);
 }
+
+// ── Resident login accounts created by staff (Add Resident, or later from the resident's profile) ──────────────
+// Errors of the email and password typed for a resident's login account ([] when fine). $personal: name parts the
+// password must not contain.
+function residents_account_errors(PDO $connection, array $account, array $personal = []): array
+{
+    $errors = [];
+    if ($account['email'] === '') {
+        $errors['email'] = 'Email is required for the login account.';
+    } elseif (!filter_var($account['email'], FILTER_VALIDATE_EMAIL) || mb_strlen($account['email']) > 190) {
+        $errors['email'] = 'Enter a valid email address of up to 190 characters.';
+    } else {
+        $duplicate = $connection->prepare('SELECT id FROM users WHERE email = :email LIMIT 1');
+        $duplicate->execute(['email' => $account['email']]);
+        if ($duplicate->fetchColumn()) $errors['email'] = 'This email address is already used by another account.';
+    }
+    return $errors + accounts_password_errors($account['new_password'], $account['confirm_password'], array_merge($personal, [$account['email']]));
+}
+
+// Creates the resident's login account (Active, must choose a new password at first sign-in) and links it both ways.
+// Runs inside the caller's transaction. Returns the new user id.
+function residents_create_account(PDO $connection, int $resident_id, string $name, string $email, string $password): int
+{
+    $connection->prepare("INSERT INTO users (name, email, password_hash, role, status, resident_id, approved_by, approved_at) VALUES (:name, :email, :hash, 'resident', 'active', :resident_id, :approved_by, NOW())")
+        ->execute(['name' => $name, 'email' => $email, 'hash' => password_hash($password, PASSWORD_DEFAULT), 'resident_id' => $resident_id, 'approved_by' => current_user()['id']]);
+    $user_id = (int) $connection->lastInsertId();
+    accounts_set_must_change($connection, $user_id, true);
+    $connection->prepare('UPDATE residents SET user_id = :user_id WHERE id = :resident_id')->execute(['user_id' => $user_id, 'resident_id' => $resident_id]);
+    accounts_audit($connection, $user_id, 'account_created', ['name' => $name, 'account_role' => 'resident', 'linked_resident_id' => $resident_id]);
+    return $user_id;
+}

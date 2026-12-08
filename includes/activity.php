@@ -56,6 +56,8 @@ function activity_definitions(): array
         'evidence_removed'               => ['label' => 'removed a confidential evidence file',   'module' => 'complaints'],
         'personnel_created'              => ['label' => 'added a barangay personnel record',      'module' => 'complaints'],
         'personnel_updated'              => ['label' => 'updated a barangay personnel record',    'module' => 'complaints'],
+        'personnel_archived'             => ['label' => 'archived a barangay official (former official)', 'module' => 'complaints'],
+        'personnel_restored'             => ['label' => 'restored an archived barangay official', 'module' => 'complaints'],
         'personnel_status_changed'       => ['label' => 'changed a barangay personnel status',    'module' => 'complaints'],
         'venue_created'                  => ['label' => 'added a hearing venue',                  'module' => 'complaints'],
         'venue_updated'                  => ['label' => 'updated a hearing venue',                'module' => 'complaints'],
