@@ -21,54 +21,176 @@
         }, true);
     }
 
-    // Record form: Incident Details only for incidents; Hazard type for incidents and drills; the warning levels follow
-    // the hazard (Typhoon → wind signals, Flood / landslide → rainfall warnings, others → Advisory); Whole barangay and
-    // the single areas exclude each other. The server checks all of it again on save.
+    // Record form: Hazard and Alert level for incidents and drills; Venue for preparedness and mitigation; Incident
+    // Details for incidents only. The Status list follows the type (Incident: Monitoring / Ongoing / Recovery / Closed,
+    // default Ongoing; others: Planned / Ongoing / Completed / Cancelled, default Planned). "Whole barangay" renames the
+    // purok list to "Most affected puroks". The End cannot be before the Start. The server checks all of it again.
     const recordForm = document.querySelector('[data-drr-record-form]');
     if (recordForm) {
         const type = recordForm.querySelector('[data-drr-type]');
         const incident = recordForm.querySelector('[data-drr-incident]');
-        const hazardBlock = recordForm.querySelector('[data-drr-hazard-block]');
-        const hazard = recordForm.querySelector('[data-drr-record-hazard]');
-        const warning = recordForm.querySelector('[data-drr-warning]');
-        const hazardTypes = (hazardBlock?.dataset.types || '').split(',');
-        let groups = {};
-        try { groups = JSON.parse(warning?.dataset.warnings || '{}'); } catch (error) { groups = {}; }
-        const fillWarnings = () => {
-            if (!warning || !hazard) return;
-            const options = groups[hazard.value] || groups[''] || {};
-            const current = warning.value;
-            warning.querySelectorAll('option').forEach((option) => { if (option.value !== '') option.remove(); });
-            Object.entries(options).forEach(([value, label]) => warning.add(new Option(label, value)));
-            warning.value = Object.prototype.hasOwnProperty.call(options, current) ? current : '';
+        const status = recordForm.querySelector('[data-drr-status]');
+        const statusHelp = recordForm.querySelector('[data-drr-status-help]');
+        const typeBlocks = [...recordForm.querySelectorAll('[data-drr-hazard-block], [data-drr-alert-block], [data-drr-venue-block]')];
+        const parse = (value) => { try { return JSON.parse(value || '{}'); } catch (error) { return {}; } };
+        const statusSets = parse(status?.dataset.statuses);
+        const statusDefaults = parse(status?.dataset.defaults);
+        let statusGroup = type.value === 'incident' ? 'incident' : '';
+        const showBlock = (block, shown) => {
+            block.hidden = !shown;
+            block.querySelectorAll('input, select, textarea').forEach((input) => { input.disabled = !shown; });
+        };
+        const fillStatuses = () => {
+            if (!status) return;
+            const group = type.value === 'incident' ? 'incident' : '';
+            if (group === statusGroup && status.options.length) return;
+            statusGroup = group;
+            const options = statusSets[group] || {};
+            status.querySelectorAll('option').forEach((option) => option.remove());
+            Object.entries(options).forEach(([value, label]) => status.add(new Option(label, value)));
+            status.value = statusDefaults[group] || Object.keys(options)[0] || '';
+            if (statusHelp) statusHelp.textContent = group === 'incident' ? 'Incident: Monitoring → Ongoing → Recovery → Closed.' : 'Activity: Planned → Ongoing → Completed or Cancelled.';
+        };
+        // Incident: "What happened" + "Actions taken". Activity: "Description / Purpose", and "Actions taken / Results"
+        // only while Ongoing or Completed. The hidden field stays enabled, so a text already written is kept on save.
+        const description = recordForm.querySelector('[data-drr-description]');
+        const actionsField = recordForm.querySelector('[data-drr-actions-field]');
+        const relabel = (block, kind) => {
+            if (!block) return;
+            const label = block.querySelector('label');
+            const box = block.querySelector('textarea');
+            if (label) label.textContent = label.dataset['label' + kind];
+            if (box) box.placeholder = box.dataset['placeholder' + kind];
+        };
+        const syncText = () => {
+            const isIncident = type.value === 'incident';
+            const kind = isIncident ? 'Incident' : 'Activity';
+            relabel(description, kind);
+            relabel(actionsField, kind);
+            if (actionsField) actionsField.hidden = !(isIncident || ['ongoing', 'completed'].includes(status?.value));
         };
         const sync = () => {
-            const shown = type.value === 'incident';
-            incident.hidden = !shown;
-            incident.querySelectorAll('input, select, textarea').forEach((input) => { input.disabled = !shown; });
-            if (hazardBlock) {
-                const needsHazard = hazardTypes.includes(type.value);
-                hazardBlock.hidden = !needsHazard;
-                hazard.disabled = !needsHazard;
-            }
+            if (incident) showBlock(incident, type.value === 'incident');
+            typeBlocks.forEach((block) => showBlock(block, (block.dataset.types || '').split(',').includes(type.value)));
         };
-        type.addEventListener('change', sync);
-        if (hazard) hazard.addEventListener('change', fillWarnings);
+        type.addEventListener('change', () => { sync(); fillStatuses(); syncText(); });
+        status?.addEventListener('change', syncText);
         sync();
+        syncText();
+
+        const start = recordForm.querySelector('[data-drr-start]');
+        const end = recordForm.querySelector('[data-drr-end]');
+        if (start && end) {
+            const limitEnd = () => { end.min = start.value || ''; };
+            start.addEventListener('change', limitEnd);
+            limitEnd();
+        }
 
         const areas = recordForm.querySelector('[data-drr-areas]');
         if (areas) {
-            const boxes = [...areas.querySelectorAll('input[type="checkbox"]')];
+            const whole = areas.querySelector('[data-drr-whole]');
+            const label = areas.querySelector('[data-drr-purok-label]');
+            const puroks = [...areas.querySelectorAll('input[name="area_ids[]"]')];
             const summary = areas.querySelector('[data-drr-areas-summary]');
-            const update = () => { summary.value = boxes.filter((box) => box.checked).map((box) => box.dataset.areaLabel).join(', '); };
-            areas.addEventListener('change', (event) => {
-                const box = event.target.closest('input[type="checkbox"]');
-                if (!box || !box.checked) { update(); return; }
-                if (box.hasAttribute('data-drr-whole')) boxes.forEach((other) => { if (other !== box) other.checked = false; });
-                else boxes.forEach((other) => { if (other.hasAttribute('data-drr-whole')) other.checked = false; });
-                update();
-            });
+            const update = () => {
+                const ticked = puroks.filter((box) => box.checked).map((box) => box.dataset.areaLabel);
+                if (label) label.textContent = whole?.checked ? label.dataset.labelWhole : label.dataset.labelPuroks;
+                summary.value = whole?.checked ? 'Whole barangay' + (ticked.length ? ' · Most affected: ' + ticked.join(', ') : '') : ticked.join(', ');
+            };
+            areas.addEventListener('change', update);
             update();
+        }
+
+        // Venue: typed, with suggestions from the buildings in Manage Areas (filtered while typing). A new name is added
+        // as a Building when the record is saved. × removes a building from the suggestions (deactivated, never
+        // deleted) after the usual confirmation, without leaving the form.
+        const venueBox = recordForm.querySelector('[data-drr-venue]');
+        if (venueBox) {
+            const input = venueBox.querySelector('[data-drr-venue-input]');
+            const list = venueBox.querySelector('[data-drr-venue-list]');
+            const help = recordForm.querySelector('[data-drr-venue-help]');
+            const helpText = help ? help.textContent : '';
+            const csrf = recordForm.querySelector('input[name="csrf_token"]');
+            let venues = parse(venueBox.dataset.venues);
+            if (!Array.isArray(venues)) venues = [];
+            const norm = (text) => text.replace(/\s+/g, ' ').trim().toLowerCase();
+            const close = () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); };
+            const render = () => {
+                const typed = norm(input.value);
+                const shown = venues.filter((venue) => typed === '' || norm(venue.name).includes(typed)).slice(0, 30);
+                list.replaceChildren();
+                shown.forEach((venue) => {
+                    const row = document.createElement('div');
+                    row.className = 'drr-venue-row';
+                    const pick = document.createElement('button');
+                    pick.type = 'button';
+                    pick.className = 'case-lookup-option';
+                    pick.setAttribute('role', 'option');
+                    pick.textContent = venue.name;
+                    pick.addEventListener('click', () => { input.value = venue.name; close(); input.dispatchEvent(new Event('input', { bubbles: true })); input.focus(); close(); });
+                    const remove = document.createElement('button');
+                    remove.type = 'button';
+                    remove.className = 'drr-venue-remove';
+                    remove.textContent = '×';
+                    remove.title = 'Remove ' + venue.name + ' from the suggestions';
+                    remove.setAttribute('aria-label', remove.title);
+                    remove.dataset.formConfirm = 'custom';
+                    remove.dataset.dialogEvent = '';
+                    remove.dataset.dialogHeading = 'Remove ' + venue.name + ' from the suggestions?';
+                    remove.dataset.dialogMessage = 'It will no longer be suggested as a venue. Nothing is deleted: records that use it keep it, and it can be turned back on in Manage Areas or by typing its name again.';
+                    remove.dataset.dialogConfirm = 'Remove';
+                    remove.dataset.dialogDismiss = 'Cancel';
+                    remove.dataset.dialogDanger = 'true';
+                    remove.dataset.venueId = String(venue.id);
+                    remove.dataset.venueName = venue.name;
+                    row.append(pick, remove);
+                    list.append(row);
+                });
+                if (input.value.trim() !== '' && !venues.some((venue) => norm(venue.name) === typed)) {
+                    const note = document.createElement('p');
+                    note.className = 'drr-venue-new';
+                    note.textContent = '“' + input.value.replace(/\s+/g, ' ').trim() + '” will be added as a new venue when you save.';
+                    list.append(note);
+                }
+                list.hidden = list.childElementCount === 0;
+                input.setAttribute('aria-expanded', list.hidden ? 'false' : 'true');
+            };
+            input.addEventListener('focus', render);
+            input.addEventListener('input', render);
+            input.addEventListener('keydown', (event) => {
+                if (event.key === 'Escape') close();
+                if (event.key === 'ArrowDown') { const first = list.querySelector('.case-lookup-option'); if (first) { event.preventDefault(); first.focus(); } }
+            });
+            list.addEventListener('keydown', (event) => {
+                const options = [...list.querySelectorAll('.case-lookup-option')];
+                const index = options.indexOf(document.activeElement);
+                if (event.key === 'Escape') { close(); input.focus(); }
+                if (index < 0) return;
+                if (event.key === 'ArrowDown' && options[index + 1]) { event.preventDefault(); options[index + 1].focus(); }
+                if (event.key === 'ArrowUp') { event.preventDefault(); (options[index - 1] || input).focus(); }
+            });
+            // Clicks inside the list keep it open; a click anywhere else closes it.
+            document.addEventListener('click', (event) => { if (!venueBox.contains(event.target) && !event.target.closest('dialog')) close(); });
+            list.addEventListener('form-dialog-confirmed', async (event) => {
+                const button = event.target.closest('.drr-venue-remove');
+                if (!button) return;
+                const body = new FormData();
+                body.append('csrf_token', csrf ? csrf.value : '');
+                body.append('id', button.dataset.venueId);
+                let reply = {};
+                try {
+                    const response = await fetch(venueBox.dataset.action, { method: 'POST', body, credentials: 'same-origin', headers: { Accept: 'application/json' } });
+                    reply = await response.json();
+                    if (!response.ok) throw new Error(reply.error || 'The venue could not be removed.');
+                } catch (error) {
+                    if (help) { help.textContent = error.message || 'The venue could not be removed. No changes were made.'; help.classList.add('text-danger'); }
+                    return;
+                }
+                venues = venues.filter((venue) => String(venue.id) !== button.dataset.venueId);
+                if (help) { help.textContent = reply.message || helpText; help.classList.remove('text-danger'); }
+                render();
+                input.focus();
+            });
         }
     }
 

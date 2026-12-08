@@ -383,7 +383,7 @@ function report_disaster_where(array $f, string $prefix = 'd'): array
 // Incidents that are active right now (planned, ongoing or monitoring; not archived).
 function report_disaster_active_incidents(PDO $connection): int
 {
-    return (int) report_value($connection, "SELECT COUNT(*) FROM drr_records WHERE record_type = 'incident' AND archived_at IS NULL AND status IN ('planned', 'ongoing', 'monitoring')");
+    return (int) report_value($connection, "SELECT COUNT(*) FROM drr_records WHERE record_type = 'incident' AND archived_at IS NULL AND status IN ('planned', 'monitoring', 'ongoing', 'recovery')");
 }
 
 function report_disaster_stats(PDO $connection, array $f): array

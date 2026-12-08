@@ -576,11 +576,14 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!copy) return;
             event.preventDefault();
             const isLink = trigger.tagName === 'A';
+            // data-dialog-event: an action handled on the page itself (for example removing a suggestion); confirming
+            // sends a "form-dialog-confirmed" event to the trigger instead of submitting or leaving the page.
+            const isEvent = trigger.hasAttribute('data-dialog-event');
             // Run the browser's own required/maxlength checks first so invalid input is reported, not confirmed.
-            if (!isLink && trigger.form && !trigger.form.reportValidity()) return;
+            if (!isLink && !isEvent && trigger.form && !trigger.form.reportValidity()) return;
             formTrigger = trigger;
             formCopyActive = copy;
-            formMode = isLink ? 'discard' : 'submit';
+            formMode = isEvent ? 'event' : (isLink ? 'discard' : 'submit');
             formDialog.querySelector('[data-form-dialog-heading]').textContent = copy.heading;
             formDialog.querySelector('[data-form-dialog-message]').textContent = copy.message;
             fillExtras(copy);
@@ -609,6 +612,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 const field = formTrigger.form && formTrigger.form.querySelector('input[name="reason"]');
                 if (!field) return;
                 field.value = reason;
+            }
+            if (formMode === 'event') {
+                const trigger = formTrigger;
+                formTrigger = null;
+                formDialog.close();
+                trigger.dispatchEvent(new CustomEvent('form-dialog-confirmed', { bubbles: true }));
+                return;
             }
             formConfirm.disabled = true;
             if (formMode === 'discard') {

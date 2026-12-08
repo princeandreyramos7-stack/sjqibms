@@ -19,15 +19,21 @@ $residency = ['input' => $record && $residency_ready && $record['residency_start
 $sector_ready = residents_sector_ready($connection);
 $sector = array_fill_keys(array_keys(residents_sector_labels()), 0);
 if ($record && $sector_ready) foreach (array_keys($sector) as $field) $sector[$field] = (int) $record[$field];
-// "None" is pre-selected when editing a profile that has neither; a new resident starts with nothing selected (required).
-$sector_none = $record !== null && array_sum($sector) === 0;
+// Added sectors (resident_sectors): the active ones plus any archived one this resident already has.
+$record_custom_ids = $record ? array_map('intval', array_keys(residents_resident_custom_sectors($connection, (int) $record['id']))) : [];
+$custom_ids = $record_custom_ids;
+$custom_sector_rows = $sector_ready ? array_values(array_filter(residents_custom_sectors($connection, true), static fn (array $row): bool => $row['archived_at'] === null || in_array((int) $row['id'], $record_custom_ids, true))) : [];
+// "None" is pre-selected when editing a profile that has no sector; a new resident starts with nothing selected (required).
+$sector_none = $record !== null && array_sum($sector) === 0 && $custom_ids === [];
 $household = ['mode' => 'later', 'household_id' => null, 'relationship' => null, 'new' => ['household_no' => '', 'address' => '', 'purok' => '']];
 $errors = [];
 $form_error = null;
 $duplicates = ['exact' => [], 'possible' => []];
 $show_duplicates = false;
 $override_input = ['duplicate_override' => '', 'override_resident_id' => '', 'override_reason' => ''];
-// Account fields — only used when creating a new resident (not on edit)
+// Login account (new residents only): optional. Children, seniors or anyone without an email can be registered without
+// one; an account can be created later from the resident's profile (resident_account.php).
+$create_account = false;
 $account_values = ['email' => '', 'new_password' => '', 'confirm_password' => ''];
 $account_errors = [];
 
@@ -42,8 +48,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     if ($sector_ready) {
         $sector = residents_sector_input($_POST);
+        $custom_ids = residents_custom_sector_input($connection, $_POST, $record_custom_ids);
         $sector_none = (string) ($_POST['sector_none'] ?? '') === '1';
-        if (($sector_error = residents_sector_error($_POST, $sector)) !== null) $errors['sector'] = $sector_error;
+        if (($sector_error = residents_sector_error($_POST, $sector, count($custom_ids))) !== null) $errors['sector'] = $sector_error;
     }
     $override_input = ['duplicate_override' => (string) ($_POST['duplicate_override'] ?? ''), 'override_resident_id' => (string) ($_POST['override_resident_id'] ?? ''), 'override_reason' => trim((string) ($_POST['override_reason'] ?? ''))];
     if (!$is_edit) {
@@ -53,24 +60,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $household_check = residents_validate_household($connection, $_POST);
         $household = $household_check['values'];
         $errors += $household_check['errors'];
-        // Account credentials for the new resident user account
-        $account_values = [
-            'email'            => trim((string) ($_POST['email'] ?? '')),
-            'new_password'     => (string) ($_POST['new_password'] ?? ''),
-            'confirm_password' => (string) ($_POST['confirm_password'] ?? ''),
-        ];
-        if ($account_values['email'] === '') {
-            $account_errors['email'] = 'Email is required for the resident account.';
-        } elseif (!filter_var($account_values['email'], FILTER_VALIDATE_EMAIL) || mb_strlen($account_values['email']) > 190) {
-            $account_errors['email'] = 'Enter a valid email address of up to 190 characters.';
-        } else {
-            // Uniqueness check — must be done outside the transaction so a clear error reaches the form
-            $dup = $connection->prepare('SELECT id FROM users WHERE email = :email LIMIT 1');
-            $dup->execute(['email' => $account_values['email']]);
-            if ($dup->fetchColumn()) $account_errors['email'] = 'This email address is already used by another account.';
+        // Login account: only checked when "Create a login account" is ticked.
+        $create_account = (string) ($_POST['create_account'] ?? '') === '1';
+        if ($create_account) {
+            $account_values = [
+                'email'            => trim((string) ($_POST['email'] ?? '')),
+                'new_password'     => (string) ($_POST['new_password'] ?? ''),
+                'confirm_password' => (string) ($_POST['confirm_password'] ?? ''),
+            ];
+            $account_errors = residents_account_errors($connection, $account_values, [$_POST['first_name'] ?? '', $_POST['last_name'] ?? '']);
+            $errors += $account_errors;
         }
-        $account_errors += accounts_password_errors($account_values['new_password'], $account_values['confirm_password'], [$_POST['first_name'] ?? '', $_POST['last_name'] ?? '', $account_values['email']]);
-        $errors += $account_errors;
     } elseif ((string) ($_POST['form_updated_at'] ?? '') !== (string) $record['updated_at']) {
         $form_error = 'This resident profile was changed by another action after you opened it. Reload the page to review the latest information.';
     }
@@ -116,6 +116,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $connection->prepare('UPDATE residents SET is_pwd = :is_pwd, is_solo_parent = :is_solo_parent WHERE id = :id')->execute($sector + ['id' => $id]);
                         array_push($changed, ...$sector_changed);
                     }
+                    if (residents_save_custom_sectors($connection, $id, $custom_ids)) $changed[] = 'sectors';
                 }
                 if ($residency_changed) {
                     $connection->prepare('UPDATE residents SET residency_start_year = :start_year WHERE id = :id')->execute(['start_year' => $residency['start_year'], 'id' => $id]);
@@ -130,27 +131,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $saved_id = (int) $connection->lastInsertId();
                 if ($residency_ready && $residency['start_year'] !== null) $connection->prepare('UPDATE residents SET residency_start_year = :start_year WHERE id = :id')->execute(['start_year' => $residency['start_year'], 'id' => $saved_id]);
                 if ($sector_ready && array_sum($sector) > 0) $connection->prepare('UPDATE residents SET is_pwd = :is_pwd, is_solo_parent = :is_solo_parent WHERE id = :id')->execute($sector + ['id' => $saved_id]);
+                if ($sector_ready) residents_save_custom_sectors($connection, $saved_id, $custom_ids);
                 residents_audit($connection, 'resident', $saved_id, 'resident_created', ['status' => $status, 'household_option' => $household['mode']] + ($sector_ready ? $sector : []));
                 if ($household['mode'] !== 'later') {
                     $household_id = residents_open_membership($connection, $saved_id, $household);
                     residents_audit($connection, 'resident', $saved_id, 'resident_household_assigned', ['household_id' => $household_id, 'relationship_to_head' => $household['relationship']]);
                 }
                 $message = 'Resident profile created successfully.';
-                // Create the linked resident user account and set the bidirectional link.
-                $user_insert = $connection->prepare("INSERT INTO users (name, email, password_hash, role, status, resident_id, approved_by, approved_at) VALUES (:name, :email, :hash, 'resident', 'active', :resident_id, :approved_by, NOW())");
-                $user_insert->execute([
-                    'name'        => residents_full_name($values),
-                    'email'       => $account_values['email'],
-                    'hash'        => password_hash($account_values['new_password'], PASSWORD_DEFAULT),
-                    'resident_id' => $saved_id,
-                    'approved_by' => current_user()['id'],
-                ]);
-                $new_user_id = (int) $connection->lastInsertId();
-                accounts_set_must_change($connection, $new_user_id, true);   // the resident chooses their own password at first sign-in
-                // Set residents.user_id to complete the bidirectional link
-                $connection->prepare('UPDATE residents SET user_id = :user_id WHERE id = :resident_id')
-                    ->execute(['user_id' => $new_user_id, 'resident_id' => $saved_id]);
-                accounts_audit($connection, $new_user_id, 'account_created', ['name' => residents_full_name($values), 'account_role' => 'resident', 'linked_resident_id' => $saved_id]);
+                if ($create_account) {
+                    residents_create_account($connection, $saved_id, residents_full_name($values), $account_values['email'], $account_values['new_password']);
+                    $message .= ' A login account was created; the resident chooses a new password at first sign-in.';
+                } else {
+                    $message .= ' No login account was created; you can create one later from the profile.';
+                }
             }
             if ($review['override'] !== null) residents_audit($connection, 'resident', $saved_id, 'resident_duplicate_override', $review['override']);
             $connection->commit();
@@ -161,7 +154,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $form_error = $exception->getMessage();
         } catch (PDOException $exception) {
             if ($connection->inTransaction()) $connection->rollBack();
-            $form_error = $exception->getCode() === '23000' ? 'The household number is already registered, or the resident already has a current household. Review the household details and try again.' : 'The resident profile could not be saved. No changes were made.';
+            $form_error = $exception->getCode() === '23000' ? 'Another record was saved with the same household number or email at the same moment. Review the household and account details and try again.' : 'The resident profile could not be saved. No changes were made.';
         }
     }
 }
@@ -211,8 +204,11 @@ require __DIR__ . '/layout/header.php';
                 <div><label class="form-label" for="middle_name">Middle name</label><input class="form-control<?= $field_class('middle_name') ?>" id="middle_name" name="middle_name" maxlength="80" value="<?= e($values['middle_name']) ?>" autocomplete="additional-name"><?= $field_error('middle_name') ?></div>
                 <div><label class="form-label" for="last_name">Last name <span class="resident-required" aria-hidden="true">*</span></label><input class="form-control<?= $field_class('last_name') ?>" id="last_name" name="last_name" maxlength="80" value="<?= e($values['last_name']) ?>" required autocomplete="family-name"><?= $field_error('last_name') ?></div>
                 <div><label class="form-label" for="suffix">Suffix</label><input class="form-control<?= $field_class('suffix') ?>" id="suffix" name="suffix" maxlength="20" value="<?= e($values['suffix']) ?>" placeholder="Jr., Sr., III"><?= $field_error('suffix') ?></div>
-                <?php $birth_required = !$is_edit || !empty($record['birth_date']); $sex_required = !$is_edit || !empty($record['sex']); ?>
-                <div><label class="form-label" for="birth_date">Birthdate<?php if ($birth_required): ?> <span class="resident-required" aria-hidden="true">*</span><?php endif; ?></label><input class="form-control<?= $field_class('birth_date') ?>" type="date" id="birth_date" name="birth_date" min="1900-01-01" max="<?= e(date('Y-m-d')) ?>" value="<?= e($values['birth_date']) ?>" <?= $birth_required ? 'required' : '' ?>><?= $field_error('birth_date') ?></div>
+                <?php $birth_required = !$is_edit || !empty($record['birth_date']); $sex_required = !$is_edit || !empty($record['sex']);
+                // Earliest date offered: RESIDENTS_MAX_AGE years ago, or the older birthdate already on the profile (kept as is).
+                $birth_min = residents_oldest_birth_date()->format('Y-m-d');
+                if ($is_edit && !empty($record['birth_date']) && $record['birth_date'] < $birth_min) $birth_min = $record['birth_date']; ?>
+                <div><label class="form-label" for="birth_date">Birthdate<?php if ($birth_required): ?> <span class="resident-required" aria-hidden="true">*</span><?php endif; ?></label><input class="form-control<?= $field_class('birth_date') ?>" type="date" id="birth_date" name="birth_date" min="<?= e($birth_min) ?>" max="<?= e(date('Y-m-d')) ?>" value="<?= e($values['birth_date']) ?>" <?= $birth_required ? 'required' : '' ?>><?= $field_error('birth_date') ?></div>
                 <div><label class="form-label" for="sex">Sex<?php if ($sex_required): ?> <span class="resident-required" aria-hidden="true">*</span><?php endif; ?></label><select class="form-select<?= $field_class('sex') ?>" id="sex" name="sex" <?= $sex_required ? 'required' : '' ?>><option value="">Select sex</option><?php foreach (residents_sex_labels() as $value => $label): ?><option value="<?= e($value) ?>" <?= $values['sex'] === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select><?= $field_error('sex') ?></div>
                 <div><label class="form-label" for="civil_status">Civil status</label><select class="form-select<?= $field_class('civil_status') ?>" id="civil_status" name="civil_status"><option value="">Not specified</option><?php foreach (residents_civil_status_labels() as $value => $label): ?><option value="<?= e($value) ?>" <?= $values['civil_status'] === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select><?= $field_error('civil_status') ?></div>
                 <div>
@@ -249,11 +245,14 @@ require __DIR__ . '/layout/header.php';
         <?php if ($sector_ready): ?>
         <fieldset class="resident-section">
             <legend>Sector <span class="resident-required" aria-hidden="true">*</span></legend>
-            <p class="resident-static">Select None, or tick PWD and/or Solo Parent (a resident can be both). Used in Vulnerable Residents (Disaster), the Dashboard and Reports.</p>
+            <p class="resident-static">Select None, or tick every sector the resident belongs to. PWD and Solo Parent are also used in Vulnerable Residents (Disaster), Relief &amp; Assistance, the Dashboard and Reports.<?php if (residents_groups_ready($connection) && residents_can_manage()): ?> New sectors are added on <a class="activity-detail-link" href="resident_groups.php?type=sector" target="_blank" rel="noopener">Manage Sectors</a>.<?php endif; ?></p>
             <div class="resident-sector-checks<?= isset($errors['sector']) ? ' is-invalid' : '' ?>" data-sector-group>
                 <div class="form-check"><input class="form-check-input<?= $field_class('sector') ?>" type="checkbox" id="sector_none" name="sector_none" value="1" <?= $sector_none ? 'checked' : '' ?> data-sector-none><label class="form-check-label" for="sector_none">None (not PWD or Solo Parent)</label></div>
                 <?php foreach (residents_sector_labels() as $field => $label): ?>
                     <div class="form-check"><input class="form-check-input<?= $field_class('sector') ?>" type="checkbox" id="<?= e($field) ?>" name="<?= e($field) ?>" value="1" <?= $sector[$field] === 1 ? 'checked' : '' ?> data-sector-option><label class="form-check-label" for="<?= e($field) ?>"><?= e($field === 'is_pwd' ? 'PWD (person with disability)' : $label) ?></label></div>
+                <?php endforeach; ?>
+                <?php foreach ($custom_sector_rows as $custom): ?>
+                    <div class="form-check"><input class="form-check-input<?= $field_class('sector') ?>" type="checkbox" id="sector_<?= e((string) $custom['id']) ?>" name="sector_ids[]" value="<?= e((string) $custom['id']) ?>" <?= in_array((int) $custom['id'], $custom_ids, true) ? 'checked' : '' ?> data-sector-option><label class="form-check-label" for="sector_<?= e((string) $custom['id']) ?>"><?= e($custom['name']) ?><?= $custom['archived_at'] !== null ? ' (archived)' : '' ?></label></div>
                 <?php endforeach; ?>
             </div>
             <?php if (isset($errors['sector'])): ?><div class="invalid-feedback d-block"><?= e($errors['sector']) ?></div><?php endif; ?>
@@ -265,7 +264,7 @@ require __DIR__ . '/layout/header.php';
             if (!group) return;
             const none = group.querySelector('[data-sector-none]');
             const options = [...group.querySelectorAll('[data-sector-option]')];
-            const validate = () => none.setCustomValidity(none.checked || options.some((o) => o.checked) ? '' : 'Select None, or tick PWD and/or Solo Parent.');
+            const validate = () => none.setCustomValidity(none.checked || options.some((o) => o.checked) ? '' : 'Select None, or tick the sectors the resident belongs to.');
             none.addEventListener('change', () => { if (none.checked) options.forEach((o) => { o.checked = false; }); validate(); });
             options.forEach((o) => o.addEventListener('change', () => { if (o.checked) none.checked = false; validate(); }));
             validate();
@@ -280,9 +279,10 @@ require __DIR__ . '/layout/header.php';
 
         <?php if (!$is_edit): ?>
         <fieldset class="resident-section">
-            <legend>Resident Account</legend>
-            <p class="resident-static">Create the login account for this resident. The email and password will be used to sign in to the portal.</p>
-            <div class="resident-grid">
+            <legend>Login Account</legend>
+            <div class="form-check mb-2"><input class="form-check-input" type="checkbox" id="create_account" name="create_account" value="1" <?= $create_account ? 'checked' : '' ?> data-account-toggle><label class="form-check-label" for="create_account">Create a login account for this resident</label></div>
+            <p class="resident-static">Optional. Leave it unticked for children, or anyone without an email; an account can be created later from the resident's profile. The email and password are used to sign in to the Resident Portal.</p>
+            <div class="resident-grid" data-account-fields<?= $create_account ? '' : ' hidden' ?>>
                 <div class="resident-grid-full">
                     <label class="form-label" for="email">Email address <span class="resident-required" aria-hidden="true">*</span></label>
                     <input class="form-control<?= isset($account_errors['email']) ? ' is-invalid' : '' ?>" type="email" id="email" name="email" maxlength="190" value="<?= e($account_values['email']) ?>" required autocomplete="off">
@@ -302,6 +302,18 @@ require __DIR__ . '/layout/header.php';
                 </div>
             </div>
         </fieldset>
+        <script>
+        // The account fields are shown (and required) only while "Create a login account" is ticked; hidden fields are
+        // disabled so they are neither checked nor sent.
+        (() => {
+            const toggle = document.querySelector('[data-account-toggle]');
+            const fields = document.querySelector('[data-account-fields]');
+            if (!toggle || !fields) return;
+            const sync = () => { fields.hidden = !toggle.checked; fields.querySelectorAll('input').forEach((input) => { input.disabled = !toggle.checked; }); };
+            toggle.addEventListener('change', sync);
+            sync();
+        })();
+        </script>
         <?php endif; ?>
 
         <div class="form-actions">
@@ -310,7 +322,7 @@ require __DIR__ . '/layout/header.php';
             <?php elseif ($is_edit): ?>
                 <button class="btn btn-primary" type="submit" data-form-confirm="custom" data-dialog-heading="Save resident changes?" data-dialog-message="Are you sure you want to save the changes to this resident profile? Status and household membership are not changed by this form." data-dialog-confirm="Save Changes">Save Changes</button>
             <?php else: ?>
-                <button class="btn btn-primary" type="submit" data-form-confirm="custom" data-dialog-heading="Create resident profile?" data-dialog-message="Are you sure you want to register this resident? Duplicate checking runs again before the profile is saved. A resident account will be created with the email and password you entered." data-dialog-confirm="Create Resident">Create Resident</button>
+                <button class="btn btn-primary" type="submit" data-form-confirm="custom" data-dialog-heading="Create resident profile?" data-dialog-message="Are you sure you want to register this resident? Duplicate checking runs again before the profile is saved. When Create a login account is ticked, the account is created with the email and password you entered." data-dialog-confirm="Create Resident">Create Resident</button>
             <?php endif; ?>
             <a class="btn btn-light" href="<?= e($cancel_url) ?>" data-form-confirm="custom" data-dialog-heading="Discard changes?" data-dialog-message="Are you sure you want to leave this form? Any unsaved changes will be lost." data-dialog-confirm="Discard Changes" data-dialog-danger="true">Cancel</a>
         </div>

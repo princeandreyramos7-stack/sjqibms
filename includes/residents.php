@@ -42,6 +42,12 @@ function residents_status_labels(): array
     return ['active' => 'Active', 'pending' => 'Pending', 'inactive' => 'Inactive', 'moved' => 'Moved', 'deceased' => 'Deceased'];
 }
 
+// Statuses whose linked login account is suspended (they no longer live in the barangay or are not current residents).
+function residents_no_login_statuses(): array
+{
+    return ['moved', 'deceased', 'inactive'];
+}
+
 function residents_sex_labels(): array
 {
     return ['male' => 'Male', 'female' => 'Female', 'other' => 'Other'];
@@ -133,6 +139,23 @@ function residents_in_scope(PDO $connection, ?string $purok): bool
     return $scope === null || in_array((string) $purok, $scope, true);
 }
 
+// Oldest realistic age for a resident. A birthdate that makes someone older is almost always a typing error in the year.
+const RESIDENTS_MAX_AGE = 120;
+
+// The earliest birthdate accepted today: someone born on it turns RESIDENTS_MAX_AGE + 1 tomorrow, so is still
+// RESIDENTS_MAX_AGE today (the date field's min and the "Check birthdate" filter use it).
+function residents_oldest_birth_date(): DateTimeImmutable
+{
+    return (new DateTimeImmutable('today'))->modify('-' . (RESIDENTS_MAX_AGE + 1) . ' years')->modify('+1 day');
+}
+
+// True when a recorded birthdate makes the resident older than RESIDENTS_MAX_AGE (shown as "Check birthdate").
+function residents_birth_date_suspect(?string $birth_date): bool
+{
+    $age = residents_age($birth_date);
+    return $age !== null && $age > RESIDENTS_MAX_AGE;
+}
+
 // $existing is the stored record when editing: birthdate and sex stay optional for legacy profiles that never had them, but cannot be cleared once recorded.
 function residents_validate(array $input, ?array $existing = null): array
 {
@@ -160,9 +183,12 @@ function residents_validate(array $input, ?array $existing = null): array
         if ($birth_required) $errors['birth_date'] = 'Birthdate is required.';
     } else {
         $birth = residents_valid_date($values['birth_date']);
+        // At most RESIDENTS_MAX_AGE years old. An older birthdate already on the profile may be kept unchanged (so the rest
+        // of the profile can still be edited); the list flags it under "Check birthdate".
+        $unchanged = $existing !== null && (string) ($existing['birth_date'] ?? '') === $values['birth_date'];
         if ($birth === null) $errors['birth_date'] = 'Enter a valid birthdate.';
         elseif ($birth > new DateTimeImmutable('today')) $errors['birth_date'] = 'Birthdate cannot be in the future.';
-        elseif ($birth < new DateTimeImmutable('1900-01-01')) $errors['birth_date'] = 'Enter a realistic birthdate.';
+        elseif (!$unchanged && residents_birth_date_suspect($values['birth_date'])) $errors['birth_date'] = 'This birthdate makes the resident older than ' . RESIDENTS_MAX_AGE . ' years. Check the year (for example 1998, not 1898).';
     }
 
     $sex_required = $existing === null || !empty($existing['sex']);
@@ -245,12 +271,14 @@ function residents_sector_input(array $input): array
     return $values;
 }
 
-// The Sector choice is required: "None" (sector_none=1), or PWD and/or Solo Parent — never None together with either.
-function residents_sector_error(array $input, array $sector): ?string
+// The Sector choice is required: "None" (sector_none=1), or one or more sectors (PWD, Solo Parent and any added sector;
+// $custom_count = how many added sectors are ticked) — never None together with a sector.
+function residents_sector_error(array $input, array $sector, int $custom_count = 0): ?string
 {
     $none = (string) ($input['sector_none'] ?? '') === '1';
-    if ($none && array_sum($sector) > 0) return 'Select None only when the resident is neither PWD nor a Solo Parent.';
-    if (!$none && array_sum($sector) === 0) return 'Select None, or tick PWD and/or Solo Parent.';
+    $ticked = array_sum($sector) + $custom_count;
+    if ($none && $ticked > 0) return 'Select None only when the resident belongs to no sector.';
+    if (!$none && $ticked === 0) return 'Select None, or tick the sectors the resident belongs to.';
     return null;
 }
 
@@ -259,6 +287,8 @@ function residents_sector_tags(array $resident): string
 {
     $html = '';
     foreach (residents_sector_labels() as $field => $label) if ((int) ($resident[$field] ?? 0) === 1) $html .= ' <span class="resident-tag resident-tag-' . e(str_replace('is_', '', $field)) . '">' . e($label) . '</span>';
+    // Added sectors: 'custom_sectors' (names joined with "|") when the query selected them.
+    foreach (array_filter(explode('|', (string) ($resident['custom_sectors'] ?? ''))) as $name) $html .= ' <span class="resident-tag">' . e($name) . '</span>';
     return $html;
 }
 
@@ -325,33 +355,104 @@ function residents_duplicate_review(array $matches, array $input): array
     return ['blocked' => false, 'override' => ['reason' => $reason, 'reviewed_resident_id' => $reference, 'matched_resident_ids' => $ids, 'exact_match_ids' => array_column($matches['exact'], 'id')], 'errors' => []];
 }
 
-// Barangay San Jose has four Puroks. The number is what is stored (matching existing records and announcement targets); the label is what is shown.
-function residents_purok_options(): array
+// ── Puroks and Sectors (tables puroks, resident_sectors, resident_sector_members; migration
+// 20261207_resident_puroks_sectors). Until it is imported, Purok 1–4 and PWD / Solo Parent are used as before. ──
+function residents_groups_ready(PDO $connection): bool
 {
-    return ['1' => 'Purok 1', '2' => 'Purok 2', '3' => 'Purok 3', '4' => 'Purok 4'];
+    static $ready = null;
+    if ($ready === null) $ready = (int) $connection->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('puroks', 'resident_sectors', 'resident_sector_members')")->fetchColumn() === 3;
+    return $ready;
 }
 
-// Stored values outside Purok 1–4 (older free-text entries) are shown as recorded.
+// Every Purok row (archived ones too), in display order; read once per request.
+function residents_purok_rows(): array
+{
+    static $rows = null;
+    if ($rows !== null) return $rows;
+    $connection = db();
+    if (!residents_groups_ready($connection)) {
+        $rows = [];
+        foreach (['1', '2', '3', '4'] as $index => $code) $rows[] = ['id' => null, 'code' => $code, 'name' => 'Purok ' . $code, 'sort_order' => $index + 1, 'archived_at' => null];
+        return $rows;
+    }
+    return $rows = $connection->query('SELECT id, code, name, sort_order, archived_at FROM puroks ORDER BY sort_order, CAST(code AS UNSIGNED), name')->fetchAll();
+}
+
+// The Puroks offered everywhere (Residents, Households, Health, Disaster, Documents, Assistance, Announcements,
+// Registration): code => name, archived ones left out. The code is what is stored on records ('1' = Purok 1).
+function residents_purok_options(): array
+{
+    $options = [];
+    foreach (residents_purok_rows() as $row) if ($row['archived_at'] === null) $options[(string) $row['code']] = $row['name'];
+    return $options;
+}
+
+// The name of a stored Purok code (archived Puroks keep their name); older free-text values are shown as recorded.
 function residents_purok_label(?string $purok): string
 {
     $purok = (string) $purok;
-    return residents_purok_options()[$purok] ?? $purok;
+    foreach (residents_purok_rows() as $row) if ((string) $row['code'] === $purok) return $row['name'];
+    return $purok;
 }
 
-// A Purok must be one of the four, except that an edit may keep the older value already on the record.
+// A Purok must be one in the list, except that an edit may keep the value already on the record (an archived Purok or
+// an older free-text value).
 function residents_purok_error(string $purok, ?string $current = null, string $label = 'Purok'): ?string
 {
     if ($purok === '') return "$label is required.";
     if (array_key_exists($purok, residents_purok_options()) || ($current !== null && $current !== '' && $purok === $current)) return null;
-    return 'Select Purok 1, 2, 3 or 4.';
+    return 'Select a Purok from the list.';
 }
 
-// Select options: the four Puroks plus, when editing an older record, its current value so it is not silently replaced.
+// Select options: the Puroks in use plus, when editing, the record's current value so it is not silently replaced.
 function residents_purok_select_options(?string $current = null): array
 {
     $options = residents_purok_options();
-    if ($current !== null && $current !== '' && !array_key_exists($current, $options)) $options[$current] = $current . ' (current, not Purok 1–4)';
+    if ($current !== null && $current !== '' && !array_key_exists($current, $options)) {
+        $label = residents_purok_label($current);
+        $options[$current] = $label . ($label === $current ? ' (current, not in the Purok list)' : ' (archived)');
+    }
     return $options;
+}
+
+// Sectors added by the office (not PWD / Solo Parent, which are columns on residents). Archived ones only on request.
+function residents_custom_sectors(PDO $connection, bool $with_archived = false): array
+{
+    if (!residents_groups_ready($connection)) return [];
+    return $connection->query('SELECT id, name, archived_at FROM resident_sectors WHERE is_builtin = 0' . ($with_archived ? '' : ' AND archived_at IS NULL') . ' ORDER BY sort_order, name')->fetchAll();
+}
+
+// The added sectors a resident belongs to: id => name.
+function residents_resident_custom_sectors(PDO $connection, int $resident_id): array
+{
+    if (!residents_groups_ready($connection)) return [];
+    $statement = $connection->prepare('SELECT s.id, s.name FROM resident_sector_members m INNER JOIN resident_sectors s ON s.id = m.sector_id WHERE m.resident_id = :id ORDER BY s.sort_order, s.name');
+    $statement->execute(['id' => $resident_id]);
+    return $statement->fetchAll(PDO::FETCH_KEY_PAIR);
+}
+
+// Ticked added sectors from a submitted form: ids of active sectors, plus archived ones the resident already has.
+function residents_custom_sector_input(PDO $connection, array $input, array $current_ids = []): array
+{
+    $allowed = array_map(static fn (array $row): int => (int) $row['id'], residents_custom_sectors($connection));
+    $ids = array_map('intval', is_array($input['sector_ids'] ?? null) ? $input['sector_ids'] : []);
+    $ids = array_values(array_unique(array_filter($ids, static fn (int $id): bool => in_array($id, $allowed, true) || in_array($id, $current_ids, true))));
+    sort($ids);
+    return $ids;
+}
+
+// Replaces the resident's added-sector memberships with $ids (link rows only). Returns true when they changed.
+function residents_save_custom_sectors(PDO $connection, int $resident_id, array $ids): bool
+{
+    if (!residents_groups_ready($connection)) return false;
+    $current = array_map('intval', array_keys(residents_resident_custom_sectors($connection, $resident_id)));
+    sort($current);
+    sort($ids);
+    if ($current === $ids) return false;
+    $connection->prepare('DELETE FROM resident_sector_members WHERE resident_id = :id')->execute(['id' => $resident_id]);
+    $insert = $connection->prepare('INSERT INTO resident_sector_members (resident_id, sector_id) VALUES (:resident, :sector)');
+    foreach ($ids as $sector_id) $insert->execute(['resident' => $resident_id, 'sector' => $sector_id]);
+    return true;
 }
 
 // Age groups (completed years, as residents_age() computes them). Brackets match the dashboard's age statistics, with infants listed separately.
@@ -372,6 +473,8 @@ function residents_age_group_condition(PDO $connection, string $group): ?string
 {
     $today = new DateTimeImmutable('today');
     if ($group === 'unknown') return 'birth_date IS NULL OR birth_date > ' . $connection->quote($today->format('Y-m-d'));
+    // "Check birthdate": older than RESIDENTS_MAX_AGE (still counted with the Senior Citizens; listed to be corrected).
+    if ($group === 'check') return 'birth_date IS NOT NULL AND birth_date < ' . $connection->quote(residents_oldest_birth_date()->format('Y-m-d'));
     $definition = residents_age_groups()[$group] ?? null;
     if ($definition === null) return null;
     // Age >= min  <=>  born on or before today minus min years; age <= max  <=>  born after today minus (max + 1) years.

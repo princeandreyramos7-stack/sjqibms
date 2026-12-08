@@ -50,12 +50,16 @@ $sort_header = static function (string $key, string $label) use ($state, $url): 
     return '<th scope="col" aria-sort="' . $aria . '"><a class="drr-sort' . ($active ? ' is-active' : '') . '" href="' . e($url(['sort' => $key, 'dir' => $dir, 'page' => 1])) . '" data-live-page>' . e($label) . ' <span aria-hidden="true">' . $arrow . '</span></a></th>';
 };
 $status_cell = static fn (array $row): string => $row['archived_at'] !== null ? '<span class="resident-status resident-status-inactive">Archived</span>' : disaster_status_badge($row['status']);
-// Under the title: the PAGASA warning (incidents) and "Open for X days" (Ongoing / Monitoring for more than 14 days).
-$title_badges = static fn (array $row): string => trim(($row['record_type'] === 'incident' ? disaster_warning_badge($row['warning_level']) : '') . ' ' . disaster_open_badge($row));
-$type_cell = static fn (array $row): string => e(disaster_types()[$row['record_type']] ?? '') . ($row['hazard_type'] ? '<span class="drr-sub drr-muted">' . e(disaster_record_hazards()[$row['hazard_type']] ?? '') . '</span>' : '');
+// Under the title: "Open for X days" (Ongoing / Monitoring for more than 14 days).
+$title_badges = static fn (array $row): string => disaster_open_badge($row);
+$type_cell = static fn (array $row): string => e(disaster_types()[$row['record_type']] ?? '');
+$none = '<span class="drr-muted">—</span>';
+$hazard_cell = static fn (array $row): string => $row['hazard_type'] ? e(disaster_record_hazards()[$row['hazard_type']] ?? '') : $none;
+// Alert level: incidents and drills (older non-incident records never kept one).
+$alert_cell = static fn (array $row): string => in_array($row['record_type'], disaster_hazard_record_types(), true) && ($badge = disaster_warning_badge($row['warning_level'])) !== '' ? $badge : $none;
 $actions = static fn (array $row): string => '<div class="management-actions drr-actions"><a class="btn btn-sm btn-outline-primary" href="disaster_view.php?id=' . e((string) $row['id']) . '">View</a>' . (!$can_manage ? '' : ($row['archived_at'] === null ? '<a class="btn btn-sm btn-outline-primary" href="disaster_form.php?id=' . e((string) $row['id']) . '">Edit</a>' : '') . $archive_button($row)) . '</div>';
 
-$render_results = static function () use ($records, $total, $first, $last, $total_pages, $page, $state, $url, $sort_header, $status_cell, $title_badges, $type_cell, $actions, $can_manage): void {
+$render_results = static function () use ($records, $total, $first, $last, $total_pages, $page, $state, $url, $sort_header, $status_cell, $title_badges, $type_cell, $hazard_cell, $alert_cell, $actions, $can_manage): void {
     ?>
     <div hidden data-drr-state="<?= e(json_encode(['sort' => $state['sort'], 'dir' => $state['dir']], JSON_THROW_ON_ERROR)) ?>"></div>
     <?php if ($records === []): ?>
@@ -70,16 +74,18 @@ $render_results = static function () use ($records, $total, $first, $last, $tota
             </div>
         </div>
         <div class="resident-table-wrap">
-            <table class="resident-table drr-table">
-                <thead><tr><?= $sort_header('reference', 'Reference') . $sort_header('title', 'Activity / Incident') . $sort_header('type', 'Type') . $sort_header('area', 'Areas') . $sort_header('date', 'Start') . $sort_header('status', 'Status') ?><th scope="col" class="drr-actions-head">Actions</th></tr></thead>
+            <table class="resident-table drr-table drr-records-table">
+                <thead><tr><?= $sort_header('reference', 'Reference') . $sort_header('title', 'Activity / Incident') . $sort_header('type', 'Type') . $sort_header('hazard', 'Hazard') . $sort_header('alert', 'Alert Level') . $sort_header('area', 'Areas') . $sort_header('date', 'Start') . $sort_header('status', 'Status') ?><th scope="col" class="drr-actions-head">Actions</th></tr></thead>
                 <tbody>
                 <?php foreach ($records as $row): ?>
                     <tr>
                         <td class="resident-name drr-nowrap"><?= e($row['reference_no']) ?></td>
                         <td><?= e($row['title']) ?><?php if (($badges = $title_badges($row)) !== ''): ?><span class="drr-sub"><?= $badges ?></span><?php endif; ?></td>
                         <td><?= $type_cell($row) ?></td>
-                        <td><?= e($row['area_names']) ?></td>
-                        <td class="drr-nowrap"><?= e(disaster_record_datetime($row['started_at'])) ?></td>
+                        <td><?= $hazard_cell($row) ?></td>
+                        <td><?= $alert_cell($row) ?></td>
+                        <td><?= e($row['area_names']) ?><?php if ($row['priority_area_names']): ?><span class="drr-sub drr-muted">Most affected: <?= e($row['priority_area_names']) ?></span><?php endif; ?><?php if ($row['venue_name'] && in_array($row['record_type'], disaster_venue_record_types(), true)): ?><span class="drr-sub drr-muted">Venue: <?= e($row['venue_name']) ?></span><?php endif; ?></td>
+                        <td><?= e(disaster_record_datetime($row['started_at'])) ?></td>
                         <td><?= $status_cell($row) ?></td>
                         <td><?= $actions($row) ?></td>
                     </tr>
@@ -92,7 +98,7 @@ $render_results = static function () use ($records, $total, $first, $last, $tota
                 <li class="resident-card">
                     <div class="resident-card-top"><strong><?= e($row['reference_no'] . ' · ' . $row['title']) ?></strong><?= $status_cell($row) ?></div>
                     <p><?= e(disaster_types()[$row['record_type']] ?? '') ?><?= $row['hazard_type'] ? ' · ' . e(disaster_record_hazards()[$row['hazard_type']] ?? '') : '' ?> · <?= e($row['area_names']) ?> · <?= e(disaster_record_datetime($row['started_at'])) ?></p>
-                    <?php if (($badges = $title_badges($row)) !== ''): ?><p><?= $badges ?></p><?php endif; ?>
+                    <?php if (($badges = trim((in_array($row['record_type'], disaster_hazard_record_types(), true) ? disaster_warning_badge($row['warning_level']) : '') . ' ' . $title_badges($row))) !== ''): ?><p><?= $badges ?></p><?php endif; ?>
                     <?= $actions($row) ?>
                 </li>
             <?php endforeach; ?>
@@ -145,7 +151,7 @@ require __DIR__ . '/layout/header.php';
                 <input type="hidden" name="dir" value="<?= e($state['dir']) ?>" data-drr-field="dir">
                 <div class="resident-filter-group resident-filter-search"><label class="activity-filter-label" for="drr-search">Search</label><input class="activity-filter-input" type="search" id="drr-search" name="q" value="<?= e($state['q']) ?>" maxlength="100" placeholder="Reference, title, area or details" autocomplete="off" data-live-query></div>
                 <div class="resident-filter-group"><label class="activity-filter-label" for="drr-status">Status</label><select class="activity-filter-select" id="drr-status" name="status"><option value="">All</option><?php foreach (disaster_statuses() as $value => $label): ?><option value="<?= e($value) ?>" <?= $state['status'] === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select></div>
-                <div class="resident-filter-group"><label class="activity-filter-label" for="drr-type">Type</label><select class="activity-filter-select" id="drr-type" name="type"><option value="">All</option><?php foreach (disaster_types() as $value => $label): ?><option value="<?= e($value) ?>" <?= $state['type'] === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select></div>
+                <div class="resident-filter-group"><label class="activity-filter-label" for="drr-type">Type</label><select class="activity-filter-select" id="drr-type" name="type"><option value="">All</option><?php foreach (disaster_form_types() + ($state['type'] !== '' ? [$state['type'] => disaster_types()[$state['type']]] : []) as $value => $label): ?><option value="<?= e($value) ?>" <?= $state['type'] === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select></div>
                 <div class="resident-filter-group"><label class="activity-filter-label" for="drr-area">Area</label><select class="activity-filter-select" id="drr-area" name="area"><option value="">All</option><?php foreach ($areas as $area): ?><option value="<?= e((string) $area['id']) ?>" <?= $state['area'] === (int) $area['id'] ? 'selected' : '' ?>><?= e($area['area_type'] === 'all_puroks' ? 'Whole barangay' : $area['name']) ?><?= (int) $area['is_active'] === 1 ? '' : ' (inactive)' ?></option><?php endforeach; ?></select></div>
                 <div class="resident-filter-group"><label class="activity-filter-label" for="drr-archived">Show</label><select class="activity-filter-select" id="drr-archived" name="archived"><option value="">Current</option><option value="1" <?= $state['archived'] ? 'selected' : '' ?>>Archived</option></select></div>
                 <div class="resident-filter-group"><label class="activity-filter-label" for="drr-from">From</label><input class="activity-filter-input" type="date" id="drr-from" name="from" value="<?= e($state['from']) ?>"></div>

@@ -8,6 +8,7 @@ if (!officials_ready($connection)) { flash('official_error', 'Barangay Officials
 $id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT) ?: null;
 $record = $id ? officials_find($connection, $id) : null;
 if ($id && !$record) { http_response_code(404); exit('Official not found.'); }
+if ($record && ($record['archived_at'] ?? null) !== null) { flash('official_error', officials_display_name($record) . ' is a former official (archived). Restore the record under Show: Former officials before editing it.'); redirect('officials.php?show=former'); }
 $is_edit = $record !== null;
 $fields = ['full_name', 'position', 'committee', 'service_type', 'term_start_year', 'term_end_year', 'contact_number', 'status', 'user_id'];
 $values = $record ? array_intersect_key($record, array_flip($fields)) : ['status' => 'active'] + array_fill_keys($fields, null);

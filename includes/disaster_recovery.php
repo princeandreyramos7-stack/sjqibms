@@ -429,10 +429,10 @@ function disaster_photo_path(?string $filename): ?string
 // Cards on the Records page. Families Served counts distinct families given relief for incidents that are still active.
 function disaster_summary_counts(PDO $connection): array
 {
-    $counts = ['incidents' => (int) $connection->query("SELECT COUNT(*) FROM drr_records WHERE record_type = 'incident' AND archived_at IS NULL AND status IN ('planned', 'ongoing', 'monitoring')")->fetchColumn(), 'centers' => null, 'evacuees' => null, 'served' => null];
+    $counts = ['incidents' => (int) $connection->query("SELECT COUNT(*) FROM drr_records WHERE record_type = 'incident' AND archived_at IS NULL AND status IN ('planned', 'monitoring', 'ongoing', 'recovery')")->fetchColumn(), 'centers' => null, 'evacuees' => null, 'served' => null];
     if (disaster_prep_ready($connection)) $counts['centers'] = (int) $connection->query("SELECT COUNT(*) FROM drr_evacuation_centers WHERE archived_at IS NULL AND status IN ('open', 'full')")->fetchColumn();
     if (disaster_response_ready($connection)) $counts['evacuees'] = array_sum(array_column(disaster_center_occupancy($connection), 'persons'));   // families still in centers + non-residents
-    if (disaster_assistance_ready($connection)) $counts['served'] = (int) $connection->query("SELECT COUNT(DISTINCT CONCAT(IF(a.household_id IS NULL, 'r', 'h'), COALESCE(a.household_id, a.resident_id))) FROM assistance_distributions a INNER JOIN drr_records d ON d.id = a.incident_id WHERE a.status = 'given' AND d.archived_at IS NULL AND d.status IN ('planned', 'ongoing', 'monitoring')")->fetchColumn();
+    if (disaster_assistance_ready($connection)) $counts['served'] = (int) $connection->query("SELECT COUNT(DISTINCT CONCAT(IF(a.household_id IS NULL, 'r', 'h'), COALESCE(a.household_id, a.resident_id))) FROM assistance_distributions a INNER JOIN drr_records d ON d.id = a.incident_id WHERE a.status = 'given' AND d.archived_at IS NULL AND d.status IN ('planned', 'monitoring', 'ongoing', 'recovery')")->fetchColumn();
     return $counts;
 }
 

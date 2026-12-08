@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__ . '/includes/residents.php';
+require_once __DIR__ . '/includes/accounts.php';
 residents_require_manage();
 $connection = db();
 $id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
@@ -48,12 +49,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $details += residents_close_membership($connection, $id, $input['effective_date']);
         }
         if ($reactivation) $details['reverification'] = $input['verification_details'];
+        // Moved, Deceased or Inactive: the linked login account is suspended so it can no longer sign in to the Resident
+        // Portal. Coming back to Active or Pending does not turn it on again by itself: the System Administrator reactivates
+        // it in User Management after checking it (users_allowed_actions() refuses while the resident is not Active/Pending).
+        $account_suspended = false;
+        $account_note = null;
+        if ($locked['user_id'] !== null) {
+            $account = $connection->prepare('SELECT id, name, status FROM users WHERE id = :id FOR UPDATE');
+            $account->execute(['id' => $locked['user_id']]);
+            $account = $account->fetch();
+            if ($account && in_array($to, residents_no_login_statuses(), true) && $account['status'] !== 'suspended') {
+                $connection->prepare("UPDATE users SET status = 'suspended' WHERE id = :id")->execute(['id' => $account['id']]);
+                accounts_audit($connection, (int) $account['id'], 'account_status_changed', ['name' => $account['name'], 'status_from' => $account['status'], 'status_to' => 'suspended', 'reason' => 'Resident status changed to ' . residents_status_labels()[$to]]);
+                $details['login_account'] = 'suspended';
+                $account_suspended = true;
+            } elseif ($account && !in_array($to, residents_no_login_statuses(), true) && $account['status'] === 'suspended') {
+                $account_note = ' The login account is still suspended; the System Administrator can reactivate it in User Management.';
+            }
+        }
         residents_audit($connection, 'resident', $id, 'resident_status_changed', $details);
         $connection->commit();
         $message = 'Resident status changed to ' . residents_status_labels()[$to] . '.';
         if (!empty($details['closed_household_id'])) $message .= ' The current household membership was closed.';
         if (!empty($details['cleared_head_household_ids'])) $message .= ' The Household Head designation was cleared; assign a new head when ready.';
         if ($reactivation) $message .= ' Household assignment must be completed separately.';
+        if ($account_suspended) $message .= ' The login account was suspended, so it can no longer sign in.';
+        if ($account_note !== null) $message .= $account_note;
         flash('resident_success', $message);
         redirect('resident_view.php?id=' . $id);
     } catch (RuntimeException $exception) {
@@ -106,7 +127,7 @@ require __DIR__ . '/layout/header.php';
         <?php endif; ?>
 
         <div class="form-actions">
-            <button class="btn btn-primary" type="submit" data-form-confirm="custom" data-dialog-heading="Change resident status?" data-dialog-message="Are you sure you want to change this resident's status? The change and your reason will be recorded in the audit log. Linked user accounts are not changed." data-dialog-confirm="Change Status">Change Status</button>
+            <button class="btn btn-primary" type="submit" data-form-confirm="custom" data-dialog-heading="Change resident status?" data-dialog-message="Are you sure you want to change this resident's status? The change and your reason will be recorded in the audit log. Moved, Deceased or Inactive also suspends the resident's login account." data-dialog-confirm="Change Status">Change Status</button>
             <a class="btn btn-light" href="resident_view.php?id=<?= e((string) $id) ?>">Cancel</a>
         </div>
     </form>

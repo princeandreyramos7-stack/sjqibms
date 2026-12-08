@@ -116,7 +116,10 @@ function users_allowed_actions(array $user): array
 {
     $self = (int) $user['id'] === (int) current_user()['id'];
     $staff = users_is_staff($user);
-    $can_activate = $user['status'] !== 'active' && !$self && $user['role'] !== 'super_admin' && ($staff || ($user['role'] === 'resident' && $user['resident_id'] !== null));
+    // A resident account is not reactivated while its resident is Moved, Deceased or Inactive (resident_status.php
+    // suspends it then); change the resident's status first.
+    $resident_gone = $user['role'] === 'resident' && in_array($user['resident_status'] ?? null, residents_no_login_statuses(), true);
+    $can_activate = $user['status'] !== 'active' && !$self && $user['role'] !== 'super_admin' && ($staff || ($user['role'] === 'resident' && $user['resident_id'] !== null && !$resident_gone));
     return [
         'edit' => $staff,
         'password' => $staff || $self,
@@ -124,6 +127,7 @@ function users_allowed_actions(array $user): array
         'suspend' => $user['status'] === 'active' && !$self && $user['role'] !== 'super_admin',
         'activate' => $can_activate,
         'self' => $self,
+        'resident_gone' => $resident_gone,
     ];
 }
 

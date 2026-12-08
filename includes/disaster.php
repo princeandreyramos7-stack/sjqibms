@@ -57,9 +57,41 @@ function disaster_types(): array
     return ['preparedness' => 'Preparedness', 'incident' => 'Incident', 'response' => 'Response', 'drill' => 'Drill', 'mitigation' => 'Mitigation'];
 }
 
+// Types offered on the Add/Edit form ("Response" is kept only as a label for older records).
+function disaster_form_types(): array
+{
+    return ['incident' => 'Incident', 'drill' => 'Drill', 'preparedness' => 'Preparedness', 'mitigation' => 'Mitigation'];
+}
+
 function disaster_statuses(): array
 {
-    return ['planned' => 'Planned', 'ongoing' => 'Ongoing', 'monitoring' => 'Monitoring', 'completed' => 'Completed', 'cancelled' => 'Cancelled'];
+    return ['planned' => 'Planned', 'monitoring' => 'Monitoring', 'ongoing' => 'Ongoing', 'recovery' => 'Recovery', 'completed' => 'Completed', 'closed' => 'Closed', 'cancelled' => 'Cancelled'];
+}
+
+// Statuses of each type (migration 20261207_drr_record_form): Incident = Monitoring → Ongoing → Recovery → Closed;
+// every other type = Planned → Ongoing → Completed / Cancelled. The first value of each list is not the default:
+// see disaster_default_status().
+function disaster_type_statuses(string $type): array
+{
+    $keys = $type === 'incident' ? ['monitoring', 'ongoing', 'recovery', 'closed'] : ['planned', 'ongoing', 'completed', 'cancelled'];
+    return array_intersect_key(disaster_statuses(), array_flip($keys));
+}
+
+function disaster_default_status(string $type): string
+{
+    return $type === 'incident' ? 'ongoing' : 'planned';
+}
+
+// Incidents still being handled (Active Incidents card, incident pickers). "planned" covers records saved before the
+// migration.
+function disaster_active_statuses(): array
+{
+    return ['planned', 'monitoring', 'ongoing', 'recovery'];
+}
+
+function disaster_active_statuses_sql(): string
+{
+    return "'" . implode("', '", disaster_active_statuses()) . "'";
 }
 
 // Warning levels used for incidents (PAGASA-style colour-coded warnings).
@@ -71,7 +103,7 @@ function disaster_alert_levels(): array
 // Badge colours reuse the existing tones (same as the former sample page).
 function disaster_status_badge(string $status): string
 {
-    $tone = ['planned' => 'pending', 'ongoing' => 'moved', 'monitoring' => 'pending', 'completed' => 'active', 'cancelled' => 'inactive'][$status] ?? 'inactive';
+    $tone = ['planned' => 'pending', 'ongoing' => 'moved', 'monitoring' => 'pending', 'recovery' => 'moved', 'completed' => 'active', 'closed' => 'active', 'cancelled' => 'inactive'][$status] ?? 'inactive';
     return '<span class="resident-status resident-status-' . e($tone) . '">' . e(disaster_statuses()[$status] ?? ucfirst($status)) . '</span>';
 }
 
@@ -110,9 +142,46 @@ function disaster_details_ready(PDO $connection): bool
     return $ready;
 }
 
+// Migration 20261207_drr_record_form: Recovery / Closed statuses, Venue and Most affected puroks. Until it is imported
+// the form asks for it and every list keeps working with the older fields.
+function disaster_form_ready(PDO $connection): bool
+{
+    static $ready = null;
+    if ($ready === null) {
+        $table = (int) $connection->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'drr_record_priority_areas'")->fetchColumn();
+        $venue = (int) $connection->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'drr_records' AND COLUMN_NAME = 'venue_area_id'")->fetchColumn();
+        $status = (int) $connection->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'drr_records' AND COLUMN_NAME = 'status' AND COLUMN_TYPE LIKE '%''recovery''%' AND COLUMN_TYPE LIKE '%''closed''%'")->fetchColumn();
+        $ready = $table === 1 && $venue === 1 && $status === 1 && disaster_details_ready($connection);
+    }
+    return $ready;
+}
+
+// Every hazard label (Drought and Other are kept for older records only).
 function disaster_record_hazards(): array
 {
-    return ['typhoon' => 'Typhoon', 'flood' => 'Flood', 'landslide' => 'Rain-induced landslide', 'fire' => 'Fire', 'earthquake' => 'Earthquake', 'drought' => 'Drought/El Niño', 'other' => 'Other'];
+    return ['typhoon' => 'Typhoon', 'flood' => 'Flood', 'fire' => 'Fire', 'earthquake' => 'Earthquake', 'landslide' => 'Landslide', 'drought' => 'Drought/El Niño', 'other' => 'Other'];
+}
+
+// Hazards offered on the form.
+function disaster_form_hazards(): array
+{
+    return array_intersect_key(disaster_record_hazards(), array_flip(['typhoon', 'flood', 'fire', 'earthquake', 'landslide']));
+}
+
+// Alert levels offered on the form (stored in warning_level), for incidents and drills. Older values (Advisory,
+// Rainfall Advisory) keep their label and stay on a record until it is changed.
+function disaster_form_alert_levels(): array
+{
+    $levels = [];
+    for ($number = 1; $number <= 5; $number++) $levels['signal_' . $number] = 'Signal No. ' . $number;
+    return $levels + ['rainfall_yellow' => 'Yellow Rainfall', 'rainfall_orange' => 'Orange Rainfall', 'rainfall_red' => 'Red Rainfall'];
+}
+
+// Types that have a Venue (a building). Incidents and drills have a hazard and an alert level instead
+// (disaster_hazard_record_types()).
+function disaster_venue_record_types(): array
+{
+    return ['preparedness', 'mitigation'];
 }
 
 // Record types that need a hazard type.
@@ -147,7 +216,7 @@ function disaster_warning_badge(?string $level): string
     $labels = disaster_warning_levels();
     if ($level === null || !isset($labels[$level])) return '';
     $tone = ['advisory' => 'advisory', 'rainfall_advisory' => 'advisory', 'rainfall_yellow' => 'yellow', 'rainfall_orange' => 'orange', 'rainfall_red' => 'red', 'signal_1' => 'advisory', 'signal_2' => 'yellow', 'signal_3' => 'orange', 'signal_4' => 'red', 'signal_5' => 'red'][$level];
-    $short = str_starts_with($level, 'signal_') ? 'Signal No. ' . substr($level, 7) : $labels[$level];
+    $short = disaster_form_alert_levels()[$level] ?? $labels[$level];
     return '<span class="drr-alert drr-alert-' . e($tone) . '" title="' . e($labels[$level]) . '">' . e($short) . '</span>';
 }
 
@@ -209,14 +278,17 @@ function disaster_record_extra_sql(PDO $connection): string
     if (!disaster_details_ready($connection)) return '';
     return ", (SELECT GROUP_CONCAT(IF(xa.area_type = 'all_puroks', 'Whole barangay', xa.name) ORDER BY xa.sort_order, xa.name SEPARATOR ', ') FROM drr_record_areas xr INNER JOIN drr_areas xa ON xa.id = xr.area_id WHERE xr.record_id = d.id) AS area_names"
         . ', (SELECT GROUP_CONCAT(xr.area_id ORDER BY xr.area_id) FROM drr_record_areas xr WHERE xr.record_id = d.id) AS area_ids'
-        . ', (SELECT hc.name FROM drr_contacts hc WHERE hc.id = d.handled_by) AS handled_by_name';
+        . ', (SELECT hc.name FROM drr_contacts hc WHERE hc.id = d.handled_by) AS handled_by_name'
+        . (!disaster_form_ready($connection) ? '' : ", (SELECT GROUP_CONCAT(pa.name ORDER BY pa.sort_order, pa.name SEPARATOR ', ') FROM drr_record_priority_areas pr INNER JOIN drr_areas pa ON pa.id = pr.area_id WHERE pr.record_id = d.id) AS priority_area_names"
+            . ', (SELECT GROUP_CONCAT(pr.area_id ORDER BY pr.area_id) FROM drr_record_priority_areas pr WHERE pr.record_id = d.id) AS priority_area_ids'
+            . ', (SELECT va.name FROM drr_areas va WHERE va.id = d.venue_area_id) AS venue_name');
 }
 
 // Fills the new fields on rows read before the migration (or with no area rows yet), so every page works either way.
 function disaster_normalize(array $row): array
 {
     if (!array_key_exists('warning_level', $row)) $row['warning_level'] = ['advisory' => 'rainfall_advisory', 'yellow' => 'rainfall_yellow', 'orange' => 'rainfall_orange', 'red' => 'rainfall_red'][$row['alert_level'] ?? ''] ?? null;
-    $row += ['hazard_type' => null, 'started_at' => null, 'ended_at' => null, 'barangay_action' => 'none', 'casualties_dead' => null, 'casualties_injured' => null, 'casualties_missing' => null, 'handled_by' => null, 'handled_by_name' => null, 'area_names' => null, 'area_ids' => null];
+    $row += ['hazard_type' => null, 'started_at' => null, 'ended_at' => null, 'barangay_action' => 'none', 'casualties_dead' => null, 'casualties_injured' => null, 'casualties_missing' => null, 'handled_by' => null, 'handled_by_name' => null, 'area_names' => null, 'area_ids' => null, 'venue_area_id' => null, 'venue_name' => null, 'priority_area_names' => null, 'priority_area_ids' => null];
     if (!$row['started_at'] && !empty($row['record_date'])) $row['started_at'] = $row['record_date'] . ' 00:00:00';
     if (!$row['area_names']) $row['area_names'] = ($row['area_type'] ?? '') === 'all_puroks' ? 'Whole barangay' : (string) ($row['area_name'] ?? '');
     if (!$row['area_ids'] && !empty($row['area_id'])) $row['area_ids'] = (string) $row['area_id'];
@@ -235,7 +307,7 @@ function disaster_members(PDO $connection, ?int $include_id = null): array
 
 function disaster_area_types(): array
 {
-    return ['all_puroks' => 'Whole barangay', 'purok' => 'Purok', 'place' => 'Place'];
+    return ['all_puroks' => 'Whole barangay', 'purok' => 'Purok', 'place' => 'Building'];
 }
 
 // Areas offered in the form: active ones, plus the record's current area even when it was deactivated.
@@ -248,9 +320,29 @@ function disaster_areas(PDO $connection, ?int $include_id = null, bool $all = fa
 
 function disaster_area(PDO $connection, int $id): ?array
 {
-    $statement = $connection->prepare('SELECT id, name, area_type, purok, is_active FROM drr_areas WHERE id = :id LIMIT 1');
+    $statement = $connection->prepare('SELECT id, name, area_type, purok, is_active, created_by FROM drr_areas WHERE id = :id LIMIT 1');
     $statement->execute(['id' => $id]);
     return $statement->fetch() ?: null;
+}
+
+// An area by its name, ignoring letter case and extra spaces (names are unique in drr_areas).
+function disaster_area_by_name(PDO $connection, string $name): ?array
+{
+    $statement = $connection->prepare('SELECT id, name, area_type, purok, is_active, created_by FROM drr_areas WHERE LOWER(name) = LOWER(:name) LIMIT 1');
+    $statement->execute(['name' => residents_collapse($name)]);
+    return $statement->fetch() ?: null;
+}
+
+// Same rule as Manage Areas for building names.
+function disaster_valid_area_name(string $name): bool
+{
+    return mb_strlen($name) >= 2 && mb_strlen($name) <= 120 && preg_match('/^[\p{L}\p{N}][\p{L}\p{N}\s&.,\'()\/\-]*$/u', $name) === 1;
+}
+
+// Active buildings offered as Venue suggestions.
+function disaster_venue_suggestions(PDO $connection): array
+{
+    return $connection->query("SELECT id, name FROM drr_areas WHERE area_type = 'place' AND is_active = 1 ORDER BY name")->fetchAll();
 }
 
 // ── Records ────────────────────────────────────────────────────────────────────
@@ -272,6 +364,15 @@ function disaster_record_areas(PDO $connection, int $record_id): array
     return $statement->fetchAll();
 }
 
+// Most affected puroks of a Whole-barangay record (need evacuation or rescue), in display order.
+function disaster_record_priority_areas(PDO $connection, int $record_id): array
+{
+    if (!disaster_form_ready($connection)) return [];
+    $statement = $connection->prepare('SELECT a.id, a.name, a.area_type, a.is_active FROM drr_record_priority_areas pa INNER JOIN drr_areas a ON a.id = pa.area_id WHERE pa.record_id = :id ORDER BY a.sort_order, a.name');
+    $statement->execute(['id' => $record_id]);
+    return $statement->fetchAll();
+}
+
 // Next reference number for the current year: DRR-2026-01, DRR-2026-02, … (restarts at 01 every January).
 // Called inside the saving transaction; the unique keys are the final guard.
 function disaster_next_reference(PDO $connection): array
@@ -284,29 +385,38 @@ function disaster_next_reference(PDO $connection): array
 }
 
 // Columns the form saves (area_id is the first affected area and record_date the start's date: other pages read them).
+// venue_area_id once migration 20261207_drr_record_form is imported.
 function disaster_fields(): array
 {
-    return ['title', 'record_type', 'hazard_type', 'area_id', 'record_date', 'started_at', 'ended_at', 'status', 'description', 'incident_details', 'affected_families', 'affected_persons', 'casualties_dead', 'casualties_injured', 'casualties_missing', 'warning_level', 'barangay_action', 'handled_by'];
+    $fields = ['title', 'record_type', 'hazard_type', 'area_id', 'record_date', 'started_at', 'ended_at', 'status', 'description', 'incident_details', 'affected_families', 'affected_persons', 'casualties_dead', 'casualties_injured', 'casualties_missing', 'warning_level', 'barangay_action', 'handled_by'];
+    if (disaster_form_ready(db())) $fields[] = 'venue_area_id';
+    return $fields;
 }
 
 // Kept for incidents only.
 function disaster_incident_fields(): array
 {
-    return ['affected_families', 'affected_persons', 'casualties_dead', 'casualties_injured', 'casualties_missing', 'warning_level'];
+    return ['affected_families', 'affected_persons', 'casualties_dead', 'casualties_injured', 'casualties_missing'];
 }
 
-// Server-side validation. $existing is the stored record when editing (a deactivated area or archived member already on
-// the record is kept). area_ids holds the affected areas to save in drr_record_areas.
+// Server-side validation. $existing is the stored record when editing (a deactivated area, archived member or older
+// value already on the record is kept). Returns the values to save, plus 'area_ids' (drr_record_areas) and
+// 'priority_area_ids' (drr_record_priority_areas, Most affected puroks).
+// Affected areas: Puroks only. "Whole barangay" ticked → the record's area is All Puroks and the ticked Puroks are the
+// Most affected puroks (optional); not ticked → the ticked Puroks are the affected areas (at least one).
 function disaster_validate(PDO $connection, array $input, ?array $existing = null): array
 {
     $text = static fn (string $key): string => is_string($input[$key] ?? null) ? trim($input[$key]) : '';
-    $area_input = is_array($input['area_ids'] ?? null) ? $input['area_ids'] : [];
+    $ids = static fn (string $key): array => array_values(array_unique(array_filter(array_map(static fn ($id): int => is_scalar($id) ? (int) $id : 0, is_array($input[$key] ?? null) ? $input[$key] : []), static fn (int $id): bool => $id > 0)));
     $values = [
         'title' => residents_collapse($text('title')),
         'record_type' => $text('record_type'),
         'hazard_type' => $text('hazard_type'),
-        'area_ids' => array_values(array_unique(array_filter(array_map(static fn ($id): int => is_scalar($id) ? (int) $id : 0, $area_input), static fn (int $id): bool => $id > 0))),
+        'whole_barangay' => $text('whole_barangay') === '1',
+        'area_ids' => $ids('area_ids'),
+        'priority_area_ids' => [],
         'area_id' => null,
+        'venue_area_id' => $text('venue_area_id'),
         'record_date' => '',
         'started_at' => $text('started_at'),
         'ended_at' => $text('ended_at'),
@@ -324,31 +434,64 @@ function disaster_validate(PDO $connection, array $input, ?array $existing = nul
     ];
     $errors = [];
     $now = new DateTimeImmutable();
+    $keep = static fn (string $field): string => (string) ($existing[$field] ?? '');
 
     if (mb_strlen($values['title']) < 3 || mb_strlen($values['title']) > 150) $errors['title'] = 'Enter a title of 3 to 150 characters.';
-    if (!array_key_exists($values['record_type'], disaster_types())) $errors['record_type'] = 'Select a type.';
-    if (in_array($values['record_type'], disaster_hazard_record_types(), true)) {
-        if (!array_key_exists($values['hazard_type'], disaster_record_hazards())) $errors['hazard_type'] = 'Select the hazard type.';
+    // A type no longer offered (Response) stays only on a record that already has it.
+    if (!array_key_exists($values['record_type'], disaster_form_types()) && !($values['record_type'] !== '' && $values['record_type'] === $keep('record_type') && array_key_exists($values['record_type'], disaster_types()))) $errors['record_type'] = 'Select a type.';
+    $hazard_type = in_array($values['record_type'], disaster_hazard_record_types(), true);
+    if ($hazard_type) {
+        $hazard_ok = array_key_exists($values['hazard_type'], disaster_form_hazards()) || ($values['hazard_type'] !== '' && $values['hazard_type'] === $keep('hazard_type') && array_key_exists($values['hazard_type'], disaster_record_hazards()));
+        if (!$hazard_ok) $errors['hazard_type'] = 'Select the hazard. It is required for incidents and drills.';
+        $warning_ok = $values['warning_level'] === '' || array_key_exists($values['warning_level'], disaster_form_alert_levels()) || ($values['warning_level'] === $keep('warning_level') && array_key_exists($values['warning_level'], disaster_warning_levels()));
+        if (!$warning_ok) $errors['warning_level'] = 'Select an alert level from the list.';
     } else {
         $values['hazard_type'] = '';
+        $values['warning_level'] = '';
     }
 
-    // Affected areas: at least one. Whole barangay covers every area, so the others are left out when it is ticked.
-    $kept = array_map('intval', array_filter(explode(',', (string) ($existing['area_ids'] ?? ''))));
-    $areas = [];
+    // Affected areas: Puroks only (a deactivated Purok already on the record is kept).
+    $kept = array_map('intval', array_filter(explode(',', $keep('area_ids') . ',' . $keep('priority_area_ids'))));
+    $puroks = [];
     foreach ($values['area_ids'] as $area_id) {
         $area = disaster_area($connection, $area_id);
-        if ($area === null) { $errors['area_ids'] = 'Select the affected areas again.'; break; }
-        if ((int) $area['is_active'] !== 1 && !in_array($area_id, $kept, true)) { $errors['area_ids'] = $area['name'] . ' is no longer in use. Untick it or select another area.'; break; }
-        $areas[] = $area;
+        if ($area === null || $area['area_type'] !== 'purok') { $errors['area_ids'] = 'Select the puroks again.'; break; }
+        if ((int) $area['is_active'] !== 1 && !in_array($area_id, $kept, true)) { $errors['area_ids'] = $area['name'] . ' is no longer in use. Untick it.'; break; }
+        $puroks[] = $area;
     }
-    if ($values['area_ids'] === []) $errors['area_ids'] = 'Select at least one affected area.';
-    $whole = array_values(array_filter($areas, static fn (array $area): bool => $area['area_type'] === 'all_puroks'));
-    if ($whole !== []) $areas = [$whole[0]];
     $order = array_flip(array_map(static fn (array $area): int => (int) $area['id'], disaster_areas($connection, null, true)));
-    usort($areas, static fn (array $a, array $b): int => ($order[(int) $a['id']] ?? 0) <=> ($order[(int) $b['id']] ?? 0));
-    $values['area_ids'] = array_map(static fn (array $area): int => (int) $area['id'], $areas);
+    usort($puroks, static fn (array $a, array $b): int => ($order[(int) $a['id']] ?? 0) <=> ($order[(int) $b['id']] ?? 0));
+    $purok_ids = array_map(static fn (array $area): int => (int) $area['id'], $puroks);
+    if ($values['whole_barangay']) {
+        $whole = $connection->query("SELECT id FROM drr_areas WHERE area_type = 'all_puroks' ORDER BY id LIMIT 1")->fetchColumn();
+        if ($whole === false) $errors['area_ids'] = 'The "All Puroks" area is missing. Check Manage Areas.';
+        $values['area_ids'] = $whole === false ? [] : [(int) $whole];
+        $values['priority_area_ids'] = $purok_ids;
+    } else {
+        $values['area_ids'] = $purok_ids;
+        if ($purok_ids === [] && !isset($errors['area_ids'])) $errors['area_ids'] = 'Tick Whole barangay or at least one purok.';
+    }
     $values['area_id'] = $values['area_ids'][0] ?? null;
+
+    // Venue: a building, for Preparedness and Mitigation only (optional), typed by name. A name already in Manage Areas
+    // (any letter case) uses that building, and turns it back on when it was deactivated; a new name is added as a
+    // Building when the record is saved (disaster_form.php). 'venue_new' / 'venue_reactivate' tell the form what to do.
+    $values['venue_name'] = residents_collapse($text('venue_name'));
+    $values['venue_new'] = null;
+    $values['venue_reactivate'] = null;
+    $values['venue_area_id'] = '';
+    if (in_array($values['record_type'], disaster_venue_record_types(), true) && $values['venue_name'] !== '') {
+        $match = disaster_area_by_name($connection, $values['venue_name']);
+        if ($match !== null && $match['area_type'] !== 'place') $errors['venue_name'] = $match['area_type'] === 'purok' ? $match['name'] . ' is a purok. Tick it under Affected areas instead.' : 'Type the name of a building.';
+        elseif ($match !== null) {
+            $values['venue_area_id'] = (int) $match['id'];
+            $values['venue_name'] = $match['name'];
+            if ((int) $match['is_active'] !== 1) $values['venue_reactivate'] = (int) $match['id'];
+        } elseif (!disaster_valid_area_name($values['venue_name'])) $errors['venue_name'] = 'Enter a venue name of 2 to 120 characters (letters, numbers and . , \' ( ) / & -).';
+        else $values['venue_new'] = $values['venue_name'];
+    } else {
+        $values['venue_name'] = '';
+    }
 
     $start = disaster_parse_datetime($values['started_at']);
     if ($values['started_at'] === '') $errors['started_at'] = 'Enter the start date and time.';
@@ -359,12 +502,15 @@ function disaster_validate(PDO $connection, array $input, ?array $existing = nul
     if ($values['ended_at'] !== '') {
         $end = disaster_parse_datetime($values['ended_at']);
         if ($end === null) $errors['ended_at'] = 'Enter a valid end date and time, or leave it blank.';
-        elseif ($start !== null && $end < $start) $errors['ended_at'] = 'The end cannot be before the start.';
+        elseif ($start !== null && $end < $start) $errors['ended_at'] = 'The end date cannot be earlier than the start date.';
         elseif ($end > $now->modify('+1 year')) $errors['ended_at'] = 'Enter an end within the next year.';
         else $values['ended_at'] = $end->format('Y-m-d H:i:s');
     }
-    if (!array_key_exists($values['status'], disaster_statuses())) $errors['status'] = 'Select a status.';
-    elseif ($values['status'] === 'completed' && $start !== null && $start > $now) $errors['status'] = 'A record that has not started yet cannot be Completed. Use Planned.';
+
+    // Status: from the list of the record's type.
+    $statuses = disaster_type_statuses($values['record_type']);
+    if (!array_key_exists($values['status'], $statuses)) $errors['status'] = 'Select a status for this type.';
+    elseif (in_array($values['status'], ['completed', 'closed'], true) && $start !== null && $start > $now) $errors['status'] = 'A record that has not started yet cannot be ' . $statuses[$values['status']] . '.';
     if (mb_strlen($values['description']) > 2000) $errors['description'] = 'What happened must not exceed 2,000 characters.';
     if (mb_strlen($values['incident_details']) > 2000) $errors['incident_details'] = 'Actions taken must not exceed 2,000 characters.';
 
@@ -377,7 +523,6 @@ function disaster_validate(PDO $connection, array $input, ?array $existing = nul
             else $values[$field] = $number;
         }
         if (!isset($errors['affected_families']) && !isset($errors['affected_persons']) && is_int($values['affected_families']) && is_int($values['affected_persons']) && $values['affected_persons'] < $values['affected_families']) $errors['affected_persons'] = 'Affected persons cannot be fewer than affected families.';
-        if ($values['warning_level'] !== '' && !isset($errors['hazard_type']) && !array_key_exists($values['warning_level'], disaster_warning_options($values['hazard_type']))) $errors['warning_level'] = 'Select a warning level that matches the hazard type.';
         if (!array_key_exists($values['barangay_action'], disaster_barangay_actions())) $errors['barangay_action'] = 'Select the barangay action.';
     } else {
         foreach (disaster_incident_fields() as $field) $values[$field] = '';   // only kept for incidents
@@ -392,7 +537,7 @@ function disaster_validate(PDO $connection, array $input, ?array $existing = nul
         else $values['handled_by'] = $member_id;
     }
 
-    foreach (['hazard_type', 'ended_at', 'description', 'incident_details', 'affected_families', 'affected_persons', 'casualties_dead', 'casualties_injured', 'casualties_missing', 'warning_level', 'handled_by'] as $nullable) if ($values[$nullable] === '') $values[$nullable] = null;
+    foreach (['hazard_type', 'ended_at', 'description', 'incident_details', 'affected_families', 'affected_persons', 'casualties_dead', 'casualties_injured', 'casualties_missing', 'warning_level', 'handled_by', 'venue_area_id'] as $nullable) if ($values[$nullable] === '') $values[$nullable] = null;
     return ['values' => $values, 'errors' => $errors];
 }
 
@@ -411,7 +556,9 @@ function disaster_sort_columns(): array
         'type' => "FIELD(d.record_type, 'preparedness', 'incident', 'response', 'drill', 'mitigation')",
         'area' => 'a.name',
         'date' => disaster_details_ready(db()) ? 'd.started_at' : 'd.record_date',
-        'status' => "FIELD(d.status, 'planned', 'ongoing', 'monitoring', 'completed', 'cancelled')",
+        'hazard' => "FIELD(d.hazard_type, 'typhoon', 'flood', 'fire', 'earthquake', 'landslide', 'drought', 'other')",
+        'alert' => "FIELD(d.warning_level, 'advisory', 'rainfall_advisory', 'signal_1', 'rainfall_yellow', 'signal_2', 'rainfall_orange', 'signal_3', 'rainfall_red', 'signal_4', 'signal_5')",
+        'status' => "FIELD(d.status, 'planned', 'monitoring', 'ongoing', 'recovery', 'completed', 'closed', 'cancelled')",
     ];
 }
 

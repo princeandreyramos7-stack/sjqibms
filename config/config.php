@@ -25,7 +25,7 @@ const ADMIN_GATE_PASS_SECONDS = 600;      // a passed gate is valid for 10 minut
 // Regenerate the API key at https://semaphore.co if it was ever exposed.
 // The API key is kept in config/secrets.php (loaded above; not in this file, so it is never shared with the code).
 defined('SEMAPHORE_API_KEY') || define('SEMAPHORE_API_KEY', '');
-const SEMAPHORE_SENDER_NAME = 'LandCert';
+const SEMAPHORE_SENDER_NAME = 'SJQIBMS';
 
 // Set this to true only when the application is served over HTTPS.
 const SESSION_SECURE = false;

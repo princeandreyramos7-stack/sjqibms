@@ -32,6 +32,35 @@ function officials_ready(PDO $connection): bool
     return $ready;
 }
 
+// Archive (migration 20261207_officials_archive): former officials are kept, listed under "Former officials" and can be
+// restored. Until the migration is imported the list works as before, without Archive.
+function officials_archive_ready(PDO $connection): bool
+{
+    static $ready = null;
+    if ($ready === null) $ready = (int) $connection->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'barangay_personnel' AND COLUMN_NAME IN ('archived_at', 'archived_by', 'archive_reason', 'status_before_archive')")->fetchColumn() === 4;
+    return $ready;
+}
+
+// The term is over once its end year has passed (for example a 2023-2025 term counts as ended from 2026).
+function officials_term_ended(array $row): bool
+{
+    $end = $row['term_end_year'] ?? null;
+    return $end !== null && $end !== '' && (int) $end < (int) date('Y');
+}
+
+// "Term ended (2022–2025)": the archive reason given when the term is over.
+function officials_term_ended_reason(array $row): string
+{
+    $start = $row['term_start_year'] ?? null;
+    return 'Term ended (' . ($start ? $start . '–' : '') . $row['term_end_year'] . ')';
+}
+
+// SQL condition for "term ended" on barangay_personnel (same rule as officials_term_ended()).
+function officials_term_ended_sql(): string
+{
+    return 'term_end_year IS NOT NULL AND term_end_year < ' . (int) date('Y');
+}
+
 function officials_status_labels(): array
 {
     return ['active' => 'Active', 'on_leave' => 'On Leave', 'inactive' => 'Inactive'];
@@ -81,7 +110,8 @@ function officials_term_label(array $row): string
 
 function officials_find(PDO $connection, int $id, bool $lock = false): ?array
 {
-    $statement = $connection->prepare('SELECT p.id, p.full_name, p.position, p.committee, p.service_type, p.term_start_year, p.term_end_year, p.contact_number, p.user_id, p.status, p.created_at, p.updated_at, (SELECT COUNT(*) FROM case_hearing_personnel a WHERE a.personnel_id = p.id AND a.removed_at IS NULL) AS active_assignments FROM barangay_personnel p WHERE p.id = :id LIMIT 1' . ($lock ? ' FOR UPDATE' : ''));
+    $archive = officials_archive_ready($connection) ? ' p.archived_at, p.archived_by, p.archive_reason, p.status_before_archive, (SELECT au.name FROM users au WHERE au.id = p.archived_by) AS archived_by_name,' : '';
+    $statement = $connection->prepare('SELECT p.id, p.full_name, p.position, p.committee, p.service_type, p.term_start_year, p.term_end_year, p.contact_number, p.user_id, p.status,' . $archive . ' p.created_at, p.updated_at, (SELECT COUNT(*) FROM case_hearing_personnel a WHERE a.personnel_id = p.id AND a.removed_at IS NULL) AS active_assignments FROM barangay_personnel p WHERE p.id = :id LIMIT 1' . ($lock ? ' FOR UPDATE' : ''));
     $statement->execute(['id' => $id]);
     return $statement->fetch() ?: null;
 }

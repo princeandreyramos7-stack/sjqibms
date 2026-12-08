@@ -36,7 +36,7 @@ function disaster_valid_datetime(string $value): ?string
 // completed, plus the one already on a record.
 function disaster_open_incidents(PDO $connection, ?int $include_id = null): array
 {
-    $statement = $connection->prepare("SELECT d.id, d.reference_no, d.title, d.status, d.record_date, a.name AS area_name FROM drr_records d INNER JOIN drr_areas a ON a.id = d.area_id WHERE d.record_type = 'incident' AND ((d.archived_at IS NULL AND d.status IN ('planned', 'ongoing', 'monitoring')) OR d.id = :include) ORDER BY d.record_date DESC, d.id DESC");
+    $statement = $connection->prepare("SELECT d.id, d.reference_no, d.title, d.status, d.record_date, a.name AS area_name FROM drr_records d INNER JOIN drr_areas a ON a.id = d.area_id WHERE d.record_type = 'incident' AND ((d.archived_at IS NULL AND d.status IN ('planned', 'monitoring', 'ongoing', 'recovery')) OR d.id = :include) ORDER BY d.record_date DESC, d.id DESC");
     $statement->execute(['include' => $include_id ?? 0]);
     return $statement->fetchAll();
 }

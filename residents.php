@@ -10,14 +10,20 @@ $purok_filter = residents_collapse((string) ($_GET['purok'] ?? ''));
 $status_filter = (string) ($_GET['status'] ?? '');
 if (!array_key_exists($status_filter, residents_status_labels())) $status_filter = '';
 $age_filter = (string) ($_GET['age'] ?? '');
-if ($age_filter !== 'unknown' && !array_key_exists($age_filter, residents_age_groups())) $age_filter = '';
+if (!in_array($age_filter, ['unknown', 'check'], true) && !array_key_exists($age_filter, residents_age_groups())) $age_filter = '';
 $sex_filter = (string) ($_GET['sex'] ?? '');
 if (!array_key_exists($sex_filter, residents_sex_labels())) $sex_filter = '';
 // Sector: PWD / Solo Parent / neither (only once the columns exist).
 $sector_ready = residents_sector_ready($connection);
-$sector_options = ['pwd' => 'PWD', 'solo_parent' => 'Solo Parent', 'none' => 'Neither'];
+// Sectors: PWD and Solo Parent (built-in) plus the sectors added by the office (resident_sectors), as 's<id>'. The
+// filter also offers "No sector"; the folders show the sectors only.
+$groups_ready = residents_groups_ready($connection);
+$sector_options = ['pwd' => 'PWD', 'solo_parent' => 'Solo Parent'];
+if ($sector_ready) foreach (residents_custom_sectors($connection) as $custom) $sector_options['s' . $custom['id']] = $custom['name'];
+$sector_filter_options = $sector_options + ['none' => 'No sector'];
 $sector_filter = (string) ($_GET['sector'] ?? '');
-if (!$sector_ready || !array_key_exists($sector_filter, $sector_options)) $sector_filter = '';
+if (!$sector_ready || !array_key_exists($sector_filter, $sector_filter_options)) $sector_filter = '';
+$no_custom_sector = $groups_ready ? ' AND NOT EXISTS (SELECT 1 FROM resident_sector_members sm_none WHERE sm_none.resident_id = residents.id)' : '';
 // Which folder group is shown (By Purok / By Age Group). Display only; it never changes which records match.
 $view = (string) ($_GET['view'] ?? '');
 if (!in_array($view, ['purok', 'age', 'sector'], true) || ($view === 'sector' && !$sector_ready)) $view = $age_filter !== '' && $purok_filter === '' ? 'age' : 'purok';
@@ -33,7 +39,14 @@ if ($purok_filter !== '') $filters['purok'] = ['purok = :purok', ['purok' => $pu
 if ($status_filter !== '') $filters['status'] = ['status = :status', ['status' => $status_filter]];
 if ($age_filter !== '') $filters['age'] = [residents_age_group_condition($connection, $age_filter), []];
 if ($sex_filter !== '') $filters['sex'] = ['sex = :sex', ['sex' => $sex_filter]];
-if ($sector_filter !== '') $filters['sector'] = [['pwd' => 'is_pwd = 1', 'solo_parent' => 'is_solo_parent = 1', 'none' => 'is_pwd = 0 AND is_solo_parent = 0'][$sector_filter], []];
+if ($sector_filter !== '') {
+    $filters['sector'] = match ($sector_filter) {
+        'pwd' => ['is_pwd = 1', []],
+        'solo_parent' => ['is_solo_parent = 1', []],
+        'none' => ['is_pwd = 0 AND is_solo_parent = 0' . $no_custom_sector, []],
+        default => ['EXISTS (SELECT 1 FROM resident_sector_members sm_f WHERE sm_f.resident_id = residents.id AND sm_f.sector_id = :sector_id)', ['sector_id' => (int) substr($sector_filter, 1)]],
+    };
+}
 // Safeguard: a Health Worker with assigned Puroks would see only residents of those Puroks, also in the folder counts (they no longer open this page).
 [$scope_sql, $scope_params] = residents_purok_scope_sql($connection, 'purok');
 if ($scope_params !== []) $filters['scope'] = [$scope_sql, $scope_params];
@@ -50,7 +63,7 @@ $count->execute($params);
 $total = (int) $count->fetchColumn();
 $total_pages = max(1, (int) ceil($total / $per_page));
 $page = max(1, min($total_pages, (int) ($_GET['page'] ?? 1)));
-$statement = $connection->prepare('SELECT id, first_name, middle_name, last_name, suffix, birth_date, sex, purok, status' . ($sector_ready ? ', is_pwd, is_solo_parent' : '') . ' FROM residents' . $where_sql . ' ORDER BY created_at DESC, id DESC LIMIT :limit OFFSET :offset');
+$statement = $connection->prepare('SELECT id, first_name, middle_name, last_name, suffix, birth_date, sex, purok, status' . ($sector_ready ? ', is_pwd, is_solo_parent' : '') . ($groups_ready ? ", (SELECT GROUP_CONCAT(s_t.name ORDER BY s_t.sort_order, s_t.name SEPARATOR '|') FROM resident_sector_members sm_t INNER JOIN resident_sectors s_t ON s_t.id = sm_t.sector_id WHERE sm_t.resident_id = residents.id) AS custom_sectors" : '') . ' FROM residents' . $where_sql . ' ORDER BY created_at DESC, id DESC LIMIT :limit OFFSET :offset');
 foreach ($params as $key => $value) $statement->bindValue($key, $value);
 $statement->bindValue('limit', $per_page, PDO::PARAM_INT);
 $statement->bindValue('offset', ($page - 1) * $per_page, PDO::PARAM_INT);
@@ -82,22 +95,29 @@ foreach (residents_age_groups() as $key => $group) $age_folders[$key] = ['label'
 $sector_folders = [];
 if ($sector_ready) {
     [$sector_where, $sector_params] = $where_for(['sector']);
-    $statement = $connection->prepare('SELECT COALESCE(SUM(is_pwd = 1), 0) AS pwd, COALESCE(SUM(is_solo_parent = 1), 0) AS solo_parent, COALESCE(SUM(is_pwd = 0 AND is_solo_parent = 0), 0) AS none FROM residents' . $sector_where);
+    $statement = $connection->prepare('SELECT COALESCE(SUM(is_pwd = 1), 0) AS pwd, COALESCE(SUM(is_solo_parent = 1), 0) AS solo_parent FROM residents' . $sector_where);
     $statement->execute($sector_params);
     $sector_counts = $statement->fetch();
-    foreach ($sector_options as $key => $label) $sector_folders[$key] = ['label' => $label, 'count' => (int) $sector_counts[$key]];
+    if ($groups_ready) {
+        $statement = $connection->prepare("SELECT CONCAT('s', sm_c.sector_id), COUNT(*) FROM residents INNER JOIN resident_sector_members sm_c ON sm_c.resident_id = residents.id" . $sector_where . ' GROUP BY sm_c.sector_id');
+        $statement->execute($sector_params);
+        $sector_counts += $statement->fetchAll(PDO::FETCH_KEY_PAIR);
+    }
+    foreach ($sector_options as $key => $label) $sector_folders[$key] = ['label' => $label, 'count' => (int) ($sector_counts[$key] ?? 0)];
 }
 $folder_counts = ['purok' => array_map(static fn (array $f): int => $f['count'], $purok_folders), 'age' => array_map(static fn (array $f): int => $f['count'], $age_folders), 'sector' => array_map(static fn (array $f): int => $f['count'], $sector_folders)];
 // Profiles without a birthdate (all records) for the data-quality note.
 $unknown_age_total = residents_age_group_counts($connection)['unknown'] ?? 0;
+// Profiles older than RESIDENTS_MAX_AGE (all records): the birth year was probably typed wrong.
+$check_age_total = (int) $connection->query('SELECT COUNT(*) FROM residents WHERE ' . residents_age_group_condition($connection, 'check'))->fetchColumn();
 // Plain-language list of the active filters, shown above the results so combined filters are never hidden by the VIEW switch.
 $active_filter_labels = array_values(array_filter([
     $search !== '' ? 'Name contains "' . $search . '"' : '',
     $purok_filter !== '' ? residents_purok_label($purok_filter) : '',
-    $age_filter !== '' ? ($age_filter === 'unknown' ? 'Unknown age' : residents_age_groups()[$age_filter]['label'] . ' (' . residents_age_groups()[$age_filter]['range'] . ')') : '',
+    $age_filter !== '' ? ($age_filter === 'unknown' ? 'Unknown age' : ($age_filter === 'check' ? 'Check birthdate (over ' . RESIDENTS_MAX_AGE . ' years)' : residents_age_groups()[$age_filter]['label'] . ' (' . residents_age_groups()[$age_filter]['range'] . ')')) : '',
     $sex_filter !== '' ? residents_sex_labels()[$sex_filter] : '',
     $status_filter !== '' ? residents_status_labels()[$status_filter] : '',
-    $sector_filter !== '' ? ($sector_filter === 'none' ? 'Neither PWD nor Solo Parent' : $sector_options[$sector_filter]) : '',
+    $sector_filter !== '' ? ($sector_filter === 'none' ? 'No sector' : 'Sector: ' . $sector_options[$sector_filter]) : '',
 ]));
 $can_manage = residents_can_manage();
 $page_url = static fn (int $target): string => 'residents.php?' . http_build_query(array_filter(['q' => $search, 'purok' => $purok_filter, 'status' => $status_filter, 'age' => $age_filter, 'sex' => $sex_filter, 'sector' => $sector_filter, 'view' => $view === 'purok' ? '' : $view, 'page' => $target > 1 ? $target : null], static fn ($value): bool => $value !== null && $value !== ''));
@@ -185,6 +205,7 @@ require __DIR__ . '/layout/header.php';
                     <option value="">All Ages</option>
                     <?php foreach (residents_age_groups() as $value => $group): ?><option value="<?= e($value) ?>" <?= $age_filter === $value ? 'selected' : '' ?>><?= e($group['label'] . ' (' . $group['range'] . ')') ?></option><?php endforeach; ?>
                     <option value="unknown" <?= $age_filter === 'unknown' ? 'selected' : '' ?>>Unknown age (no birthdate)</option>
+                    <option value="check" <?= $age_filter === 'check' ? 'selected' : '' ?>>Check birthdate (over <?= e((string) RESIDENTS_MAX_AGE) ?> years)</option>
                 </select>
             </div>
             <div class="resident-filter-group">
@@ -206,7 +227,7 @@ require __DIR__ . '/layout/header.php';
                 <label class="activity-filter-label" for="resident-sector">Sector</label>
                 <select class="activity-filter-select" id="resident-sector" name="sector">
                     <option value="">All</option>
-                    <?php foreach ($sector_options as $value => $label): ?><option value="<?= e($value) ?>" <?= $sector_filter === $value ? 'selected' : '' ?>><?= e($value === 'none' ? 'Neither PWD nor Solo Parent' : $label) ?></option><?php endforeach; ?>
+                    <?php foreach ($sector_filter_options as $value => $label): ?><option value="<?= e($value) ?>" <?= $sector_filter === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?>
                 </select>
             </div>
             <?php endif; ?>
@@ -224,7 +245,8 @@ require __DIR__ . '/layout/header.php';
             if (($query['view'] ?? '') === 'purok') unset($query['view']); // the default view needs no parameter
             return 'residents.php' . ($query === [] ? '' : '?' . http_build_query($query));
         };
-        $render_folders = static function (string $param, string $select_id, string $heading, string $modifier, array $folders, string $active_value) use ($folder_url): void { ?>
+        // $add: [url, label] of the "+ New" tile shown after the folders (managers only, once the Purok / Sector tables exist).
+        $render_folders = static function (string $param, string $select_id, string $heading, string $modifier, array $folders, string $active_value, ?array $add = null) use ($folder_url): void { ?>
             <nav class="filter-folders <?= e($modifier) ?>" aria-label="<?= e($heading) ?>" data-filter-folders="#<?= e($select_id) ?>">
                 <?php foreach ($folders as $value => $folder): $value = (string) $value; $active = $active_value === $value; ?>
                     <a class="filter-folder<?= $active ? ' is-active' : '' ?>" href="<?= e($folder_url([$param => $active ? '' : $value])) ?>" data-folder-value="<?= e($value) ?>" <?= $active ? 'aria-current="true"' : '' ?>>
@@ -232,8 +254,12 @@ require __DIR__ . '/layout/header.php';
                         <span class="filter-folder-text"><strong><?= e($folder['label']) ?></strong><?php if (isset($folder['detail'])): ?><em><?= e($folder['detail']) ?></em><?php endif; ?><small><?= e((string) $folder['count']) ?> resident<?= $folder['count'] === 1 ? '' : 's' ?></small></span>
                     </a>
                 <?php endforeach; ?>
+                <?php if ($add !== null): ?>
+                    <a class="filter-folder filter-folder-add" href="<?= e($add[0]) ?>"><span class="filter-folder-icon" aria-hidden="true">+</span><span class="filter-folder-text"><strong><?= e($add[1]) ?></strong><small>Add, archive or delete</small></span></a>
+                <?php endif; ?>
             </nav>
         <?php };
+        $can_edit_groups = $can_manage && $groups_ready;
         $views = ['purok' => ['label' => 'By Purok', 'icon' => 'map-pin'], 'age' => ['label' => 'By Age Group', 'icon' => 'layers']] + ($sector_ready ? ['sector' => ['label' => 'By Sector', 'icon' => 'badge']] : []);
         ?>
         <div class="folder-view-bar">
@@ -246,8 +272,8 @@ require __DIR__ . '/layout/header.php';
             <span class="folder-view-hint">Select a folder to show its residents; select it again to show all.</span>
         </div>
         <div class="folder-view-panel" id="folder-view-purok" role="tabpanel" aria-labelledby="folder-view-tab-purok" data-folder-view-panel="purok" <?= $view === 'purok' ? '' : 'hidden' ?>>
-            <?php $render_folders('purok', 'resident-purok', 'Residents by Purok', 'is-purok', $purok_folders, $purok_filter); ?>
-            <?php if ($other_purok_total > 0): ?><p class="filter-folders-note"><?= e((string) $other_purok_total) ?> resident<?= $other_purok_total === 1 ? ' has' : 's have' ?> a Purok outside Purok 1–4. Edit <?= $other_purok_total === 1 ? 'that profile' : 'those profiles' ?> to choose the correct Purok.</p><?php endif; ?>
+            <?php $render_folders('purok', 'resident-purok', 'Residents by Purok', 'is-purok', $purok_folders, $purok_filter, $can_edit_groups ? ['resident_groups.php?type=purok', 'New Purok'] : null); ?>
+            <?php if ($other_purok_total > 0): ?><p class="filter-folders-note"><?= e((string) $other_purok_total) ?> resident<?= $other_purok_total === 1 ? ' has' : 's have' ?> a Purok that is not in the Purok list. Edit <?= $other_purok_total === 1 ? 'that profile' : 'those profiles' ?> to choose the correct Purok.</p><?php endif; ?>
         </div>
         <div class="folder-view-panel" id="folder-view-age" role="tabpanel" aria-labelledby="folder-view-tab-age" data-folder-view-panel="age" <?= $view === 'age' ? '' : 'hidden' ?>>
             <?php $render_folders('age', 'resident-age', 'Residents by age group', 'is-age', $age_folders, $age_filter); ?>
@@ -255,10 +281,11 @@ require __DIR__ . '/layout/header.php';
         </div>
         <?php if ($sector_ready): ?>
         <div class="folder-view-panel" id="folder-view-sector" role="tabpanel" aria-labelledby="folder-view-tab-sector" data-folder-view-panel="sector" <?= $view === 'sector' ? '' : 'hidden' ?>>
-            <?php $render_folders('sector', 'resident-sector', 'Residents by sector', 'is-sector', $sector_folders, $sector_filter); ?>
-            <p class="filter-folders-note">PWD and Solo Parent come from the Sector checkboxes on each resident profile. A resident can be in both.</p>
+            <?php $render_folders('sector', 'resident-sector', 'Residents by sector', 'is-sector', $sector_folders, $sector_filter, $can_edit_groups ? ['resident_groups.php?type=sector', 'New Sector'] : null); ?>
+            <p class="filter-folders-note">Sectors come from the Sector checkboxes on each resident profile. A resident can be in more than one. Residents with no sector: choose "No sector" in the Sector filter.</p>
         </div>
         <?php endif; ?>
+        <?php if ($check_age_total > 0): ?><p class="filter-folders-note"><?= e((string) $check_age_total) ?> resident<?= $check_age_total === 1 ? ' is' : 's are' ?> older than <?= e((string) RESIDENTS_MAX_AGE) ?> years, so the birth year was probably typed wrong. <a class="activity-detail-link" href="<?= e($folder_url(['age' => 'check', 'view' => 'age'])) ?>">Show <?= $check_age_total === 1 ? 'that profile' : 'those profiles' ?></a> and correct the birthdate.</p><?php endif; ?>
         <div id="resident-results" class="live-search-results"><?php $render_results(); ?></div>
     </section>
 </main>

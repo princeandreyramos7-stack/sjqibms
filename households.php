@@ -37,7 +37,9 @@ $statement->bindValue('limit', $per_page, PDO::PARAM_INT);
 $statement->bindValue('offset', ($page - 1) * $per_page, PDO::PARAM_INT);
 $statement->execute();
 $records = $statement->fetchAll();
-$puroks = $connection->query("SELECT DISTINCT purok FROM households WHERE purok <> '' ORDER BY purok")->fetchAll(PDO::FETCH_COLUMN);
+// Purok filter: every Purok in the list (Manage Puroks), plus any other value still stored on a household.
+$puroks = residents_purok_options();
+foreach ($connection->query("SELECT DISTINCT purok FROM households WHERE purok <> '' ORDER BY purok")->fetchAll(PDO::FETCH_COLUMN) as $stored) if (!array_key_exists((string) $stored, $puroks)) $puroks[(string) $stored] = residents_purok_label((string) $stored);
 $any_households = $total > 0 || (int) $connection->query('SELECT COUNT(*) FROM households')->fetchColumn() > 0;
 $can_manage = households_can_manage();
 $page_url = static fn (int $target): string => 'households.php?' . http_build_query(array_filter(['q' => $search, 'purok' => $purok_filter, 'occupancy' => $occupancy_filter, 'page' => $target > 1 ? $target : null], static fn ($value): bool => $value !== null && $value !== ''));
@@ -136,7 +138,7 @@ require __DIR__ . '/layout/header.php';
                 <label class="activity-filter-label" for="household-purok">Purok</label>
                 <select class="activity-filter-select" id="household-purok" name="purok">
                     <option value="">All Puroks</option>
-                    <?php foreach ($puroks as $purok): ?><option value="<?= e($purok) ?>" <?= $purok_filter === $purok ? 'selected' : '' ?>><?= e($purok) ?></option><?php endforeach; ?>
+                    <?php foreach ($puroks as $purok => $purok_name): $purok = (string) $purok; ?><option value="<?= e($purok) ?>" <?= $purok_filter === $purok ? 'selected' : '' ?>><?= e($purok_name) ?></option><?php endforeach; ?>
                 </select>
             </div>
             <div class="resident-filter-group">

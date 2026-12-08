@@ -492,9 +492,13 @@ a { color: inherit; text-decoration: none; }
 .resident-active-filters strong { padding: 3px 10px; border-radius: 999px; background: var(--green-soft); color: var(--green); font: 600 12px 'DM Sans', sans-serif; }
 .filter-folders { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
 .filter-folders.is-age { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+/* Puroks and Sectors can be added (resident_groups.php), so their folders wrap to as many columns as fit. */
+.filter-folders.is-purok, .filter-folders.is-sector { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
 .filter-folder { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: #fff; color: var(--ink); transition: border-color .15s ease, background .15s ease, box-shadow .15s ease; }
 .filter-folder:hover { border-color: #b9d7c8; box-shadow: 0 6px 16px rgba(21, 63, 53, .07); }
 .filter-folder:focus-visible { outline: 3px solid rgba(36, 107, 85, .35); outline-offset: 2px; }
+.filter-folder-add { border-style: dashed; color: var(--green); }
+.filter-folder-add .filter-folder-icon { font-size: 22px; font-weight: 700; }
 .filter-folder.is-active { border-color: var(--green); background: var(--green-soft); box-shadow: inset 0 0 0 1px var(--green); }
 .filter-folder-icon { display: grid; flex: 0 0 auto; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: var(--green-soft); color: var(--green); }
 .filter-folder.is-active .filter-folder-icon { background: var(--green); color: #fff; }
@@ -505,10 +509,10 @@ a { color: inherit; text-decoration: none; }
 .filter-folder-text small { color: var(--muted); font-size: 12.5px; }
 .filter-folders-note { margin: -8px 0 18px; color: var(--muted); font-size: 12.5px; }
 @media (max-width: 1300px) { .filter-folders.is-age { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 1100px) { .filter-folders.is-purok { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 760px) {
     .filter-folders.is-age { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .filter-folders.is-age .filter-folder:last-child:nth-child(odd) { grid-column: 1 / -1; }
+    .filter-folders.is-purok, .filter-folders.is-sector { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .resident-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 18px; }
 .resident-filter-group { display: flex; flex-direction: column; gap: 6px; min-width: 150px; }
@@ -545,6 +549,8 @@ a { color: inherit; text-decoration: none; }
 .resident-section:last-of-type { border-bottom: 0; }
 .resident-section legend { float: none; width: auto; margin-bottom: 14px; padding: 0; color: var(--ink); font: 600 16px 'Space Grotesk', sans-serif; }
 .resident-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 18px; }
+.resident-grid[hidden] { display: none; }
+.officials-ended { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .resident-grid-full { grid-column: 1 / -1; }
 .resident-required { color: #b42318; }
 .resident-static { margin: 0 0 12px; color: var(--muted); font-size: 13px; line-height: 1.6; }

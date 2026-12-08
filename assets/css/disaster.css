@@ -4,6 +4,8 @@
 .drr-actions { flex-wrap: nowrap; justify-content: flex-end; }
 .drr-actions .doc-action-form { display: inline-flex; }
 .drr-actions-head { text-align: right; }
+.drr-records-table .drr-actions { flex-direction: column; align-items: stretch; gap: 6px; }
+.drr-records-table .drr-actions .btn, .drr-records-table .drr-actions .doc-action-form { width: 100%; }
 .drr-text { margin: 0 0 12px; }
 .drr-hint { margin: -4px 0 12px; color: var(--muted); font-size: 12.5px; }
 .drr-area-list { margin-top: 16px; }
@@ -45,6 +47,7 @@
 .drr-facility { padding: 1px 7px; border-radius: 999px; background: #f1f3f2; color: #8a948f; font-size: 11px; white-space: nowrap; }
 .drr-facility.is-yes { background: var(--green-soft); color: var(--green); font-weight: 700; }
 .drr-checks { display: flex; flex-wrap: wrap; gap: 8px 22px; }
+.drr-purok-label { display: block; margin: 12px 0 6px; }
 .drr-checks .form-check { display: inline-flex; align-items: center; gap: 6px; margin: 0; padding: 0; }
 .drr-checks .form-check-input { margin: 0; }
 
@@ -187,3 +190,9 @@
 .drr-damage-lines { margin: 0; padding-left: 16px; }
 .drr-damage-lines li + li { margin-top: 2px; }
 @media (max-width: 900px) { .drr-grid-3 { grid-template-columns: 1fr; } }
+/* Venue suggestions on the DRR record form: pick a building, or × to remove it from the suggestions. */
+.drr-venue-row { display: flex; align-items: stretch; gap: 6px; margin-bottom: 4px; }
+.drr-venue-row .case-lookup-option { flex: 1; width: auto; }
+.drr-venue-remove { flex: 0 0 34px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--muted); font-size: 18px; line-height: 1; }
+.drr-venue-remove:hover, .drr-venue-remove:focus-visible { border-color: #c0392b; background: #fdecea; color: #c0392b; }
+.drr-venue-new { margin: 4px 2px 2px; color: var(--muted); font-size: 12.5px; }
