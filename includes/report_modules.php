@@ -6,7 +6,7 @@ require_once __DIR__ . '/navigation.php';
 require_once __DIR__ . '/csrf.php';
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
-// Module reports (Residents, Households, Documents, Health, Disaster Management, Inventory, Financial). One definition
+// Module reports (Residents, Households, Documents, Health, Relief & Assistance, Disaster Management, Inventory, Financial). One definition
 // per report builds ONE data structure (cards, charts, summary tables, detail table) from the shared statistics in
 // includes/report_stats.php. The screen page, the print / PDF page and the Excel export all render that same structure,
 // so they always show the same filtered figures. Access follows each module's own permission, checked on the server.
@@ -17,7 +17,7 @@ const REPORT_EXPORT_LIMIT = 5000;
 
 function report_module_keys(): array
 {
-    return ['residents', 'households', 'documents', 'health', 'disaster', 'inventory', 'finance'];
+    return ['residents', 'households', 'documents', 'health', 'assistance', 'disaster', 'inventory', 'finance'];
 }
 
 // Whether the signed-in user may open a module report (same rule as the module itself).
@@ -29,7 +29,11 @@ function report_module_allowed(string $key): bool
         'documents' => can_access_navigation('documents'),
         'health' => can_access_navigation('health'),
         'disaster' => can_access_navigation('disaster'),
-        'inventory' => can_access_navigation('inventory'),
+        // Everyone with Relief & Assistance; the Treasurer's report leaves out Medical and Medicine Assistance.
+        'assistance' => can_access_navigation('assistance'),
+        // This report counts every category, Medical included: System Administrator only (the Treasurer and Secretary
+        // see Inventory without Medical items; Health Workers see only Medical items).
+        'inventory' => can_access_navigation('inventory') && has_role('super_admin'),
         'finance' => (static function (): bool { require_once __DIR__ . '/finance.php'; return finance_can('reports'); })(),
         default => false,
     };
@@ -45,6 +49,7 @@ function report_module_ready(PDO $connection, string $key): bool
             'documents' => report_table_exists($connection, 'document_requests'),
             'health' => report_table_exists($connection, 'health_records'),
             'disaster' => report_table_exists($connection, 'drr_records', 'drr_areas'),
+            'assistance' => report_table_exists($connection, 'assistance_distributions', 'assistance_items', 'inventory_items', 'households'),
             'inventory' => report_table_exists($connection, 'inventory_items', 'inventory_categories', 'inventory_locations'),
             'finance' => report_table_exists($connection, 'finance_transactions', 'finance_categories'),
             default => false,
@@ -70,6 +75,7 @@ function report_titles(): array
         'households' => ['Households Report', 'Households by Purok, average household size and members.'],
         'documents' => ['Documents Report', 'Document requests by type and status, trend and processing time.'],
         'health' => ['Health Report', 'Health services by type, Purok, status and health worker.'],
+        'assistance' => ['Relief & Assistance Report', 'Assistance given by category, source, Purok and priority group, payouts and cash.'],
         'disaster' => ['Disaster Management Report', 'Activities and incidents, affected families, evacuees, relief and damage.'],
         'inventory' => ['Inventory Report', 'Items by category, status and location, stock alerts, borrowing and value.'],
         'finance' => ['Financial Report', 'Collections and disbursements, budget vs actual and fund balance.'],
@@ -122,6 +128,10 @@ function report_filter_definitions(PDO $connection, string $key): array
         'inventory' => (static function () use ($connection): array {
             require_once __DIR__ . '/inventory.php';
             return ['item_type' => ['Item type', inventory_types()], 'category' => ['Category', array_column(report_rows($connection, 'SELECT id, name FROM inventory_categories ORDER BY name'), 'name', 'id')], 'location' => ['Location', array_column(report_rows($connection, 'SELECT id, name FROM inventory_locations ORDER BY name'), 'name', 'id')], 'status' => ['Status', inventory_statuses()]];
+        })(),
+        'assistance' => (static function (): array {
+            require_once __DIR__ . '/assistance.php';
+            return ['category' => ['Category', assistance_visible_categories()], 'form' => ['Form', assistance_forms()], 'source' => ['Source', assistance_sources()]];
         })(),
         'finance' => ['category' => ['Category', array_column(report_rows($connection, "SELECT id, CONCAT(name, ' (', IF(type = 'income', 'Income', 'Expense'), ')') AS label FROM finance_categories ORDER BY type, sort_order, name"), 'label', 'id')]],
         default => [],
@@ -267,6 +277,38 @@ function report_build(PDO $connection, string $key, array $filters, int $detail_
         return $report;
     }
 
+    if ($key === 'assistance') {
+        $s = report_assistance_stats($connection, $filters);
+        $report['empty'] = $s['given'] === 0 && $s['waiting'] === 0 && $s['void'] === 0;
+        $report['cards'] = [
+            ['Assistance Given', report_number($s['given']), 'Records marked Given in the period'],
+            ['Residents / Households Helped', report_number($s['beneficiaries']), 'Counted once each'],
+            ['Cash Released', report_peso($s['cash']), $s['no_dv'] > 0 ? report_number($s['no_dv']) . ' Barangay Fund record(s) with no DV linked' : 'Cash records marked Given'],
+            ['Items Distributed', report_number($s['items']), 'Quantity of Inventory items'],
+            ['Waiting to Claim', report_number($s['waiting']), 'Scheduled in the period · ' . report_number($s['void']) . ' void'],
+        ];
+        $report['charts'] = [
+            $chart('trend', 'Assistance Given', 'bar', $s['buckets']['labels'], $one('Records', $s['trend']), ['x' => ucfirst($s['buckets']['unit']), 'y' => 'Records']),
+            $chart('category', 'Assistance by Category', 'doughnut', array_keys($s['by_category']), $one('Records', $s['by_category'])),
+            $chart('purok', 'Assistance per Purok', 'bar', array_keys($s['by_purok']), $one('Records', $s['by_purok']), ['x' => 'Purok', 'y' => 'Records']),
+            $chart('source', 'Cash by Source', 'bar', array_keys($s['cash_by_source']), $one('Cash (₱)', array_map('floatval', $s['cash_by_source'])), ['x' => 'Source', 'y' => 'Pesos', 'money' => true, 'horizontal' => true]),
+        ];
+        $report['tables'] = [
+            ['title' => 'Assistance by Category', 'columns' => ['Category', 'Records', 'Cash'], 'rows' => array_map(static fn (string $name, int $count): array => [$name, report_number($count), report_peso($s['cash_by_category'][$name] ?? 0)], array_keys($s['by_category']), array_values($s['by_category']))],
+            ['title' => 'Assistance by Source', 'columns' => ['Source', 'Records', 'Cash'], 'rows' => array_map(static fn (string $name, int $count): array => [$name, report_number($count), report_peso($s['cash_by_source'][$name] ?? 0)], array_keys($s['by_source']), array_values($s['by_source']))],
+            $kv('Assistance per Purok', 'Purok', $s['by_purok'], $s['given']),
+            $kv('Priority Groups Reached', 'Priority group', $s['by_group'], $s['given']),
+        ];
+        if ($s['items_rows'] !== []) $report['tables'][] = ['title' => 'Items Distributed', 'columns' => ['Item', 'Quantity', 'Unit'], 'rows' => array_map(static fn (array $r): array => [$r['name'], report_number((int) $r['quantity']), $r['unit']], $s['items_rows'])];
+        if ($s['payouts'] !== null && $s['payouts'] !== []) $report['tables'][] = ['title' => 'Payouts Scheduled in the Period', 'columns' => ['Payout', 'Purpose', 'Recipients', 'Claimed', 'Waiting', 'Not claimed / void', 'Status'], 'rows' => array_map(static fn (array $r): array => [$r['payout_no'], $r['title'], report_number((int) $r['records'] - (int) $r['void']), report_number((int) $r['given']), report_number((int) $r['waiting']), report_number((int) $r['void']), $r['status'] === 'open' ? 'Open' : 'Closed'], $s['payouts'])];
+        $report['notes'][] = 'Cards, charts and tables count records marked Given with a date given in the period (Void records are excluded). Priority groups are the snapshot saved on each record; one record can be in more than one group.';
+        if ($s['no_dv'] > 0) $report['notes'][] = report_number($s['no_dv']) . ' cash record(s) from the Barangay Fund in the period have no disbursement (DV) linked in Financial Management.';
+        if ($s['hidden']) $report['notes'][] = 'Medical and Medicine Assistance are not included (health information is for Health Workers only).';
+        $rows = report_assistance_rows($connection, $filters, $detail_limit, $detail_offset);
+        $report['detail'] = ['title' => 'Assistance given', 'columns' => ['Date', 'Reference', 'Beneficiary', 'Purok', 'Category', 'Amount / items', 'Source', 'Received by', 'Released by'], 'total' => $s['given'], 'rows' => array_map(static fn (array $r): array => [date('M j, Y', strtotime($r['given_on'])), $r['reference_no'], assistance_beneficiary_label($r), assistance_beneficiary_purok($r), assistance_category_label($r['assistance_type']), $r['given_text'], $r['source'] ? (assistance_sources()[$r['source']] ?? $r['source']) : '—', $r['received_by'] . ($r['receiver_relationship'] ? ' (' . $r['receiver_relationship'] . ')' : ''), $r['given_by_name'] ?? '—'], $rows)];
+        return $report;
+    }
+
     if ($key === 'inventory') {
         $s = report_inventory_stats($connection, $filters);
         $report['empty'] = $s['total'] === 0;
@@ -304,10 +346,12 @@ function report_build(PDO $connection, string $key, array $filters, int $detail_
         ['title' => 'Disbursements per Category', 'columns' => ['Category', 'Entries', 'Amount'], 'rows' => $category_rows($s['expense_by_category'], $s['disbursements'])],
     ];
     if ($s['budget'] !== null) {
-        $report['tables'][] = ['title' => 'Budget vs Actual ' . $s['budget_year'] . ' (released disbursements)', 'columns' => ['Expense category', 'Appropriated', 'Released', 'Remaining', 'Used'], 'rows' => array_map(static fn (array $r): array => [$r['name'], $r['budget_id'] !== null ? report_peso($r['appropriated']) : 'Not set', report_peso($r['released']), report_peso($r['remaining']), report_percent_label($r['percent'] === null ? null : (float) $r['percent'])], $s['budget'])];
+        $locking = !empty($s['budget_locking']);   // migration 20261208_finance_budget_lock: only the approved (locked) budget counts
+        $report['tables'][] = ['title' => 'Budget vs Actual ' . $s['budget_year'] . ($locking ? ' (approved budget; released disbursements)' : ' (released disbursements)'), 'columns' => ['Expense category', $locking ? 'Approved budget' : 'Appropriated', 'Released', 'Remaining', 'Used'], 'rows' => array_map(static fn (array $r): array => [$r['name'], $r['budget_id'] !== null ? report_peso($r['appropriated']) : ($locking ? 'Not approved' : 'Not set'), report_peso($r['released']), report_peso($r['remaining']), report_percent_label($r['percent'] === null ? null : (float) $r['percent'])], $s['budget'])];
         $budgeted = array_values(array_filter($s['budget'], static fn (array $r): bool => $r['budget_id'] !== null || (float) $r['released'] > 0));
-        $report['charts'][] = $chart('budget', 'Budget vs Actual ' . $s['budget_year'], 'bar', array_column($budgeted, 'name'), [['label' => 'Appropriated', 'data' => array_map('floatval', array_column($budgeted, 'appropriated'))], ['label' => 'Released', 'data' => array_map('floatval', array_column($budgeted, 'released'))]], ['x' => 'Expense category', 'y' => 'Pesos', 'money' => true]);
+        $report['charts'][] = $chart('budget', 'Budget vs Actual ' . $s['budget_year'], 'bar', array_column($budgeted, 'name'), [['label' => $locking ? 'Approved budget' : 'Appropriated', 'data' => array_map('floatval', array_column($budgeted, 'appropriated'))], ['label' => 'Released', 'data' => array_map('floatval', array_column($budgeted, 'released'))]], ['x' => 'Expense category', 'y' => 'Pesos', 'money' => true]);
     }
+    if ($s['budget'] !== null && !empty($s['budget_locking'])) $report['notes'][] = 'Budget vs Actual uses the budget as last approved and locked by the Punong Barangay; a budget still in Draft is shown as not approved.';
     $report['notes'][] = 'Only posted collections (by transaction date) and released disbursements (by release date) are counted; pending, approved, rejected and cancelled records are excluded. The fund balance and pending approvals are current figures.';
     $rows = report_finance_rows($connection, $filters, $detail_limit, $detail_offset);
     $report['detail'] = ['title' => 'Counted transactions', 'columns' => ['Date', 'Reference', 'Type', 'Category', 'Description', 'Payor / payee', 'Amount'], 'total' => $s['count'], 'rows' => array_map(static fn (array $r): array => [date('M j, Y', strtotime($r['book_date'])), $r['reference_no'], $r['type'] === 'income' ? 'Collection' : 'Disbursement', $r['category_name'], $r['description'], $r['payor_or_payee'], report_peso($r['amount'])], $rows)];

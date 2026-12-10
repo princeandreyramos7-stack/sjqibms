@@ -65,3 +65,52 @@
 @media (max-width: 760px) {
     .inventory-actions { flex-wrap: wrap; }
 }
+
+/* Physical Count (inventory_counts.php, inventory_count.php) */
+.inventory-count-heading { margin: 0 0 12px; font-size: 18px; }
+.inventory-count-open { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.inventory-count-done { border-color: #b8dccb; background: var(--green-soft); color: var(--ink); }
+.inventory-count-cards { grid-template-columns: repeat(5, minmax(0, 1fr)); margin-top: 16px; margin-bottom: 4px; }
+.inventory-count-cards .inventory-card:hover { box-shadow: none; }
+.inventory-count-wrap { margin-top: 14px; overflow-x: auto; }
+.inventory-count-table .num { text-align: right; white-space: nowrap; }
+.inventory-count-table td { vertical-align: middle; }
+.inventory-count-group th { padding-top: 14px; background: #f6f9f8; color: var(--green); font-size: 12.5px; font-weight: 700; text-transform: none; letter-spacing: 0; }
+.inventory-count-group span { color: var(--muted); font-weight: 400; }
+.inventory-count-input { width: 96px; margin-left: auto; text-align: right; }
+.inventory-count-select { min-width: 140px; }
+.inventory-count-remarks { min-width: 160px; }
+
+@media (max-width: 1300px) { .inventory-count-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+/* Phones: each item becomes a card with labelled lines, so the same inputs are used on every screen size. */
+@media (max-width: 760px) {
+    .inventory-count-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .inventory-count-table thead { display: none; }
+    .inventory-count-table, .inventory-count-table tbody, .inventory-count-table tr, .inventory-count-table td, .inventory-count-table th { display: block; width: 100%; }
+    .inventory-count-table tr[data-count-line] { margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+    .inventory-count-table td { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 0; border: 0; text-align: right; }
+    .inventory-count-table td[data-label="Item"] { display: block; text-align: left; }
+    .inventory-count-table td::before { content: attr(data-label); flex: 0 0 auto; color: var(--muted); font-size: 11.5px; font-weight: 600; text-align: left; }
+    .inventory-count-table td[data-label="Item"]::before { content: none; }
+    .inventory-count-table .inventory-count-group th { padding: 10px 0 6px; background: transparent; }
+    .inventory-count-input, .inventory-count-select, .inventory-count-remarks { width: 60%; min-width: 0; margin-left: 0; }
+    .inventory-row-attention td:first-child { box-shadow: none; }
+    .inventory-count-table tr.inventory-row-attention { border-left: 3px solid #e5b45c; background: #fffaf0; }
+}
+
+/* Borrower's Slip (inventory_slip_form.php, inventory_slip.php, inventory_slip_return.php) */
+.inventory-slip-borrower { margin-top: 14px; }
+.inventory-slip-line-grid { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(0, .8fr) minmax(0, 1fr); gap: 12px 14px; align-items: start; }
+.inventory-slip-return-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 10px; }
+.inventory-slip-check { margin: 0; }
+.inventory-slip-check .form-check-label { line-height: 1.45; }
+.inventory-slip-files { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.inventory-slip-file { padding: 14px; border: 1px solid var(--line); border-radius: 10px; }
+.inventory-slip-file h3 { margin: 0 0 8px; font-size: 15px; }
+.inventory-slip-thumb { display: block; max-width: 100%; max-height: 240px; margin-bottom: 6px; border: 1px solid var(--line); border-radius: 8px; object-fit: contain; }
+.inventory-slip-upload { display: grid; gap: 6px; margin-top: 10px; }
+.inventory-slip-upload .btn { justify-self: start; }
+.inventory-slip-table td { vertical-align: top; }
+@media (max-width: 760px) {
+    .inventory-slip-line-grid, .inventory-slip-return-grid, .inventory-slip-files { grid-template-columns: 1fr; }
+}

@@ -44,6 +44,10 @@ th.fin-num .fin-sort { justify-content: flex-end; }
 
 /* Sections (Transactions, Budget, Cashbook) */
 .fin-sections { margin: 0 0 16px; }
+/* Six section tabs: each label stays on one line ("Beginning Balance", "Month Closing"); when the row is too narrow,
+   whole tabs move to a second line instead of splitting their words or running off the screen (as .drr-tabs). */
+.fin-sections { flex-wrap: wrap; row-gap: 2px; }
+.fin-sections .announcement-tab { white-space: nowrap; }
 
 /* Summary cards */
 .fin-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
@@ -54,6 +58,12 @@ th.fin-num .fin-sort { justify-content: flex-end; }
 .fin-card.tone-expense { border-left-color: #e3a3a6; }
 .fin-card.tone-balance { border-left-color: #153f35; }
 .fin-card.tone-pending { border-left-color: #f0cf8f; }
+.fin-card.tone-available { border-left-color: #2f8f83; }
+.fin-cards.fin-cards-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.fin-card-sub { color: var(--muted); font-size: 10px; line-height: 1.35; }
+.fin-cash-note { margin: 0 0 12px; padding: 10px 12px; border: 1px solid #cfe0d7; border-left: 4px solid #2f8f83; border-radius: 8px; background: #f6fbf9; font-size: 12.5px; }
+.fin-cash-note span { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
+.fin-cashbook-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .fin-card-value { font: 700 20px/1.15 'Space Grotesk', sans-serif; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .fin-card-label { color: var(--muted); font-size: 12px; }
 
@@ -96,7 +106,8 @@ p.fin-budget-warning { margin-bottom: 12px; }
 .fin-carried td { background: #f6f9f7; font-style: italic; }
 .fin-empty-row { color: var(--muted); text-align: center; }
 
-@media (max-width: 1100px) { .fin-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 1300px) { .fin-cards.fin-cards-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 1100px) { .fin-cards, .fin-cards.fin-cards-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 760px) {
     .fin-actions { flex-wrap: wrap; justify-content: flex-start; }
 }
@@ -108,3 +119,36 @@ p.fin-budget-warning { margin-bottom: 12px; }
 .fin-not-registered { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 10px 12px; border-left: 3px solid #c98a2b; background: #fff8ec; border-radius: 8px; }
 .fin-not-registered strong { color: #8a5a14; font-size: 13px; }
 .fin-not-registered span { color: var(--muted); font-size: 12px; }
+/* Budget: Draft / Locked status, Approve & Lock and Unlock (finance_budget.php) */
+.fin-budget-status { margin: 0 0 14px; padding: 12px 14px; border: 1px solid var(--line); border-left-width: 4px; border-radius: 10px; background: #fff; }
+.fin-budget-status.is-locked { border-left-color: var(--green); }
+.fin-budget-status.is-draft { border-left-color: #a8621f; }
+.fin-budget-status-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
+.fin-budget-status p { margin: 0; font-size: 13px; }
+.fin-budget-status p + p { margin-top: 4px; }
+.fin-budget-status-reason { color: var(--muted); }
+.fin-budget-lock, section.dashboard-panel.fin-history { margin-top: 16px; }
+.fin-budget-lock > .fin-section-title:first-child, section.dashboard-panel.fin-history > .fin-section-title:first-child { margin-top: 0; }
+/* Category field on the record form: type to search, or add a new category (finance_form.php, finance.js) */
+.fin-combo { position: relative; }
+.fin-combo-list { max-height: 260px; }
+.fin-combo-list .case-lookup-option { width: 100%; }
+.fin-combo-list .case-lookup-option.is-active { border-color: var(--green); background: var(--green-soft); }
+.fin-combo-list .fin-combo-add strong { color: var(--green); }
+.fin-combo-list .case-lookup-empty { margin: 0; padding: 8px 10px; color: var(--muted); font-size: 12.5px; }
+
+/* Record / Edit Disbursement: available budget and cash, shown under the amount while it is typed */
+.fin-live-budget { margin-top: 8px; padding: 8px 10px; border: 1px solid #cfe0d7; border-left: 4px solid #2f8f83; border-radius: 8px; background: #f6fbf9; font-size: 12.5px; }
+.fin-live-budget.is-over { border-color: #f0d9a8; border-left-color: #d79a2b; background: #fff9ec; }
+.fin-live-budget.is-blocked { border-color: #efc6c6; border-left-color: #b23b3b; background: #fdf3f3; }
+.fin-live-line { margin: 0; }
+.fin-live-line + .fin-live-line { margin-top: 2px; }
+.fin-live-line.is-muted { color: var(--muted); font-size: 12px; }
+.fin-live-line.is-ok { color: #1f6f5c; font-weight: 600; }
+.fin-live-line.is-warning { color: #8a5a00; font-weight: 600; }
+.fin-live-line.is-danger { color: #a12a2a; font-weight: 600; }
+
+/* Record Collection: "I checked it: ₱… is the correct amount" tick for collections of ₱10,000 or more */
+.fin-amount-confirm .form-check { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 0; }
+.fin-amount-confirm .form-check-input { flex-shrink: 0; margin: 2px 0 0; }
+.fin-amount-confirm .invalid-feedback { margin-top: 4px; }

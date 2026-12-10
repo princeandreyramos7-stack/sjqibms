@@ -63,6 +63,62 @@ function residents_relationships(): array
     return ['Spouse', 'Son', 'Daughter', 'Father', 'Mother', 'Brother', 'Sister', 'Grandchild', 'Grandparent', 'Other relative', 'Non-relative'];
 }
 
+// Relationship choices that match the member's sex (Husband / Son / Father … for male, Wife / Daughter / Mother … for
+// female); anyone else gets the neutral list above (Spouse, Grandchild, …).
+function residents_relationship_options(?string $sex): array
+{
+    return match ($sex) {
+        'male' => ['Husband', 'Son', 'Father', 'Brother', 'Grandson', 'Grandfather', 'Son-in-law', 'Father-in-law', 'Brother-in-law', 'Nephew', 'Uncle', 'Cousin', 'Other relative', 'Non-relative'],
+        'female' => ['Wife', 'Daughter', 'Mother', 'Sister', 'Granddaughter', 'Grandmother', 'Daughter-in-law', 'Mother-in-law', 'Sister-in-law', 'Niece', 'Aunt', 'Cousin', 'Other relative', 'Non-relative'],
+        default => residents_relationships(),
+    };
+}
+
+// Every accepted relationship (the neutral list plus the male and female ones), so older values such as "Spouse" stay valid.
+function residents_relationship_valid(string $relationship): bool
+{
+    return in_array($relationship, array_merge(residents_relationships(), residents_relationship_options('male'), residents_relationship_options('female')), true);
+}
+
+// A relationship that only fits the other sex (for example "Wife" for a male resident).
+function residents_relationship_conflicts(string $relationship, ?string $sex): bool
+{
+    if (!in_array($sex, ['male', 'female'], true) || $relationship === '') return false;
+    $other = residents_relationship_options($sex === 'male' ? 'female' : 'male');
+    return in_array($relationship, $other, true) && !in_array($relationship, residents_relationship_options($sex), true);
+}
+
+// The head's spouse: Husband, Wife or the older neutral "Spouse".
+function residents_spouse_relationships(): array
+{
+    return ['Spouse', 'Husband', 'Wife'];
+}
+
+// A spouse of the household head must be of the other sex (when both are recorded), and a household has one spouse of
+// the head. $head_sex is the head's sex; $other_spouse is the name of another member already recorded as the spouse.
+function residents_spouse_rule_error(string $relationship, ?string $sex, ?string $head_sex, ?string $other_spouse, string $name = 'this resident'): ?string
+{
+    if (!in_array($relationship, residents_spouse_relationships(), true)) return null;
+    if (in_array($sex, ['male', 'female'], true) && $sex === $head_sex) return '"' . $relationship . '" cannot be chosen for ' . $name . ': the household head is also ' . $sex . '.';
+    if ($other_spouse !== null) return $other_spouse . ' is already recorded as the spouse of the household head, so ' . $name . ' cannot also be "' . $relationship . '".';
+    return null;
+}
+
+// The same check against a stored household: its head's sex and any other current member recorded as the spouse.
+function residents_household_spouse_error(PDO $connection, int $household_id, ?int $resident_id, string $relationship, ?string $sex, string $name = 'this resident'): ?string
+{
+    if (!in_array($relationship, residents_spouse_relationships(), true)) return null;
+    $head = $connection->prepare('SELECT h.household_head_resident_id, r.sex FROM households h LEFT JOIN residents r ON r.id = h.household_head_resident_id WHERE h.id = :id');
+    $head->execute(['id' => $household_id]);
+    $row = $head->fetch() ?: [];
+    $head_id = isset($row['household_head_resident_id']) ? (int) $row['household_head_resident_id'] : 0;
+    if ($head_id === 0 || $head_id === $resident_id) return null;
+    $spouse = $connection->prepare('SELECT r.first_name, r.middle_name, r.last_name, r.suffix FROM resident_households rh INNER JOIN residents r ON r.id = rh.resident_id WHERE rh.household_id = :household AND rh.is_primary = 1 AND rh.left_at IS NULL AND rh.resident_id <> :resident AND rh.resident_id <> :head AND rh.relationship_to_head IN (:spouse, :husband, :wife) LIMIT 1');
+    $spouse->execute(['household' => $household_id, 'resident' => $resident_id ?? 0, 'head' => $head_id, 'spouse' => 'Spouse', 'husband' => 'Husband', 'wife' => 'Wife']);
+    $other = $spouse->fetch();
+    return residents_spouse_rule_error($relationship, $sex, $row['sex'] ?? null, $other ? residents_full_name($other) : null, $name);
+}
+
 function residents_collapse(?string $value): string
 {
     return trim(preg_replace('/\s+/u', ' ', (string) $value) ?? '');
@@ -498,9 +554,20 @@ function residents_puroks(PDO $connection): array
     return $connection->query("SELECT purok FROM residents WHERE purok <> '' UNION SELECT purok FROM households WHERE purok <> '' ORDER BY purok")->fetchAll(PDO::FETCH_COLUMN);
 }
 
+// Household lifecycle columns (migration 20261208_households_lifecycle_profile): households.closed_at (Close Household)
+// and resident_households.left_reason. Before it is imported households cannot be closed and no reason is kept.
+function residents_household_lifecycle_ready(PDO $connection): bool
+{
+    static $ready = null;
+    if ($ready === null) $ready = (int) $connection->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND ((TABLE_NAME = 'households' AND COLUMN_NAME IN ('closed_at', 'closed_by', 'closed_reason')) OR (TABLE_NAME = 'resident_households' AND COLUMN_NAME = 'left_reason'))")->fetchColumn() === 4;
+    return $ready;
+}
+
+// Open households offered when assigning or transferring a resident (closed households take no new members).
 function residents_household_options(PDO $connection): array
 {
-    return $connection->query('SELECT h.id, h.household_no, h.address, h.purok, h.household_head_resident_id, hr.first_name, hr.middle_name, hr.last_name, hr.suffix FROM households h LEFT JOIN residents hr ON hr.id = h.household_head_resident_id ORDER BY h.household_no')->fetchAll();
+    $open = residents_household_lifecycle_ready($connection) ? ' WHERE h.closed_at IS NULL' : '';
+    return $connection->query('SELECT h.id, h.household_no, h.address, h.purok, h.household_head_resident_id, hr.first_name, hr.middle_name, hr.last_name, hr.suffix FROM households h LEFT JOIN residents hr ON hr.id = h.household_head_resident_id' . $open . ' ORDER BY h.household_no')->fetchAll();
 }
 
 function residents_household_label(array $household): string
@@ -510,24 +577,29 @@ function residents_household_label(array $household): string
 }
 
 // Household section input shared by registration and the Manage Household page. $allow_later is false where an assignment is mandatory.
-function residents_validate_household(PDO $connection, array $input, bool $allow_later = true): array
+// $sex and $resident_id (when known) let the relationship be checked against the resident's sex and the chosen household.
+function residents_validate_household(PDO $connection, array $input, bool $allow_later = true, ?string $sex = null, ?int $resident_id = null): array
 {
     $mode = (string) ($input['household_mode'] ?? ($allow_later ? 'later' : ''));
     $allowed = $allow_later ? ['existing', 'new', 'later'] : ['existing', 'new'];
-    $result = ['mode' => $mode, 'household_id' => null, 'relationship' => null, 'new' => ['household_no' => '', 'address' => '', 'purok' => '']];
+    $result = ['mode' => $mode, 'household_id' => null, 'relationship' => null, 'new' => ['household_no' => '', 'address' => '', 'purok' => ''], 'make_head' => (string) ($input['new_household_head'] ?? '') === '1'];
     $errors = [];
     if (!in_array($mode, $allowed, true)) return ['values' => $result, 'errors' => ['household_mode' => 'Select a household option.']];
     if ($mode === 'later') return ['values' => $result, 'errors' => []];
 
     $relationship = residents_collapse($input['relationship_to_head'] ?? '');
-    if ($relationship !== '' && !in_array($relationship, residents_relationships(), true)) $errors['relationship_to_head'] = 'Select a valid relationship.';
+    if ($relationship !== '' && !residents_relationship_valid($relationship)) $errors['relationship_to_head'] = 'Select a valid relationship.';
+    elseif (residents_relationship_conflicts($relationship, $sex)) $errors['relationship_to_head'] = '"' . $relationship . '" does not match the sex of this resident. Choose another relationship.';
     $result['relationship'] = $relationship === '' ? null : $relationship;
 
     if ($mode === 'existing') {
         $household_id = filter_var($input['household_id'] ?? null, FILTER_VALIDATE_INT);
-        $statement = $connection->prepare('SELECT id FROM households WHERE id = :id');
+        $statement = $connection->prepare('SELECT id' . (residents_household_lifecycle_ready($connection) ? ', closed_at' : ', NULL AS closed_at') . ' FROM households WHERE id = :id');
         $statement->execute(['id' => $household_id ?: 0]);
-        if (!$household_id || !$statement->fetchColumn()) $errors['household_id'] = 'Select an existing household.';
+        $found = $statement->fetch();
+        if (!$household_id || !$found) $errors['household_id'] = 'Select an existing household.';
+        elseif ($found['closed_at'] !== null) $errors['household_id'] = 'That household is closed. Reopen it first, or choose another household.';
+        elseif (!isset($errors['relationship_to_head']) && ($spouse_error = residents_household_spouse_error($connection, (int) $household_id, $resident_id, $relationship, $sex)) !== null) $errors['relationship_to_head'] = $spouse_error;
         $result['household_id'] = $household_id ?: null;
     } else {
         $new = ['household_no' => residents_collapse($input['new_household_no'] ?? ''), 'address' => trim((string) ($input['new_household_address'] ?? '')), 'purok' => residents_collapse($input['new_household_purok'] ?? '')];
@@ -554,7 +626,7 @@ function residents_current_membership(PDO $connection, int $resident_id, bool $l
 
 function residents_membership_history(PDO $connection, int $resident_id): array
 {
-    $statement = $connection->prepare('SELECT rh.household_id, rh.relationship_to_head, rh.is_primary, rh.joined_at, rh.left_at, h.household_no FROM resident_households rh INNER JOIN households h ON h.id = rh.household_id WHERE rh.resident_id = :resident_id AND NOT (rh.is_primary = 1 AND rh.left_at IS NULL) ORDER BY rh.joined_at DESC, rh.created_at DESC');
+    $statement = $connection->prepare('SELECT rh.household_id, rh.relationship_to_head, rh.is_primary, rh.joined_at, rh.left_at' . (residents_household_lifecycle_ready($connection) ? ', rh.left_reason' : ', NULL AS left_reason') . ', h.household_no FROM resident_households rh INNER JOIN households h ON h.id = rh.household_id WHERE rh.resident_id = :resident_id AND NOT (rh.is_primary = 1 AND rh.left_at IS NULL) ORDER BY rh.joined_at DESC, rh.created_at DESC');
     $statement->execute(['resident_id' => $resident_id]);
     return $statement->fetchAll();
 }
@@ -586,27 +658,37 @@ function residents_open_membership(PDO $connection, int $resident_id, array $hou
         residents_audit($connection, 'household', $household_id, 'household_created', ['household_no' => $household['new']['household_no'], 'first_member_resident_id' => $resident_id]);
     } else {
         $household_id = (int) $household['household_id'];
-        $lock = $connection->prepare('SELECT id FROM households WHERE id = :id FOR UPDATE');
+        $lock = $connection->prepare('SELECT id' . (residents_household_lifecycle_ready($connection) ? ', closed_at' : ', NULL AS closed_at') . ' FROM households WHERE id = :id FOR UPDATE');
         $lock->execute(['id' => $household_id]);
-        if (!$lock->fetchColumn()) throw new RuntimeException('The selected household no longer exists.');
+        $found = $lock->fetch();
+        if (!$found) throw new RuntimeException('The selected household no longer exists.');
+        if ($found['closed_at'] !== null) throw new RuntimeException('The selected household is closed. Reopen it first, or choose another household.');
     }
     $previous = $connection->prepare('SELECT 1 FROM resident_households WHERE resident_id = :resident_id AND household_id = :household_id');
     $previous->execute(['resident_id' => $resident_id, 'household_id' => $household_id]);
     if ($previous->fetchColumn()) throw new RuntimeException('This resident already has a membership record for that household. Rejoining a previous household is not supported without overwriting its history.');
     $membership = $connection->prepare('INSERT INTO resident_households (resident_id, household_id, relationship_to_head, is_primary, joined_at) VALUES (:resident_id, :household_id, :relationship, 1, :joined_at)');
     $membership->execute(['resident_id' => $resident_id, 'household_id' => $household_id, 'relationship' => $household['relationship'], 'joined_at' => date('Y-m-d')]);
+    // A new household created for this resident (a married child moving out, someone living alone): they become its
+    // head when "Make this resident the head" is ticked.
+    if ($household['mode'] === 'new' && !empty($household['make_head'])) {
+        $connection->prepare('UPDATE households SET household_head_resident_id = :head WHERE id = :id')->execute(['head' => $resident_id, 'id' => $household_id]);
+        residents_audit($connection, 'household', $household_id, 'household_head_changed', ['previous_head_resident_id' => null, 'new_head_resident_id' => $resident_id, 'reason' => 'Head of the new household']);
+    }
     return $household_id;
 }
 
-// Closes the current primary membership (history is kept) and clears any Household Head designation held by the resident.
-function residents_close_membership(PDO $connection, int $resident_id, string $left_at): array
+// Closes the current primary membership (history is kept, with $reason such as "Moved to P1-0002" once the lifecycle
+// migration is imported) and clears any Household Head designation held by the resident.
+function residents_close_membership(PDO $connection, int $resident_id, string $left_at, ?string $reason = null): array
 {
     $membership = residents_current_membership($connection, $resident_id, true);
     $closed = null;
     if ($membership !== null) {
         if ($membership['joined_at'] !== null && $left_at < $membership['joined_at']) throw new RuntimeException('The effective date cannot be earlier than the date the resident joined the household (' . residents_format_date($membership['joined_at']) . ').');
-        $close = $connection->prepare('UPDATE resident_households SET left_at = :left_at WHERE resident_id = :resident_id AND household_id = :household_id AND is_primary = 1 AND left_at IS NULL');
-        $close->execute(['left_at' => $left_at, 'resident_id' => $resident_id, 'household_id' => $membership['household_id']]);
+        $with_reason = residents_household_lifecycle_ready($connection);
+        $close = $connection->prepare('UPDATE resident_households SET left_at = :left_at' . ($with_reason ? ', left_reason = :reason' : '') . ' WHERE resident_id = :resident_id AND household_id = :household_id AND is_primary = 1 AND left_at IS NULL');
+        $close->execute(['left_at' => $left_at, 'resident_id' => $resident_id, 'household_id' => $membership['household_id']] + ($with_reason ? ['reason' => $reason === null ? null : mb_substr($reason, 0, 150)] : []));
         $closed = (int) $membership['household_id'];
     }
     $heads = $connection->prepare('SELECT id FROM households WHERE household_head_resident_id = :resident_id FOR UPDATE');
@@ -617,6 +699,26 @@ function residents_close_membership(PDO $connection, int $resident_id, string $l
         $clear->execute(['resident_id' => $resident_id]);
     }
     return ['closed_household_id' => $closed, 'cleared_head_household_ids' => $cleared];
+}
+
+// The open household this resident heads (null when none): a head cannot leave (Moved / Deceased / Inactive, or move
+// to another household) while others still live there, until the head role is transferred or the household is closed.
+// 'others' = other current members of that household.
+function residents_headed_household(PDO $connection, int $resident_id): ?array
+{
+    $open = residents_household_lifecycle_ready($connection) ? ' AND h.closed_at IS NULL' : '';
+    $statement = $connection->prepare('SELECT h.id, h.household_no, (SELECT COUNT(*) FROM resident_households o WHERE o.household_id = h.id AND o.is_primary = 1 AND o.left_at IS NULL AND o.resident_id <> :resident_other) AS others FROM households h WHERE h.household_head_resident_id = :resident' . $open . ' LIMIT 1');
+    $statement->execute(['resident' => $resident_id, 'resident_other' => $resident_id]);
+    $row = $statement->fetch();
+    return $row ?: null;
+}
+
+// Refuses (RuntimeException) when the resident heads an open household where others still live: the head role must be
+// transferred first (or the household closed when the head is its only member).
+function residents_require_not_head_with_members(PDO $connection, int $resident_id): void
+{
+    $headed = residents_headed_household($connection, $resident_id);
+    if ($headed !== null && (int) $headed['others'] > 0) throw new RuntimeException('This resident is the Household Head of ' . $headed['household_no'] . ', where ' . $headed['others'] . ' other member' . ((int) $headed['others'] === 1 ? '' : 's') . ' still live. Transfer the head role to another member first (Households → ' . $headed['household_no'] . ' → Transfer Head Role).');
 }
 
 function residents_audit(PDO $connection, string $entity_type, int $id, string $action, array $details = []): void

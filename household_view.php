@@ -15,6 +15,17 @@ $can_manage = households_can_manage();
 $can_view_residents = residents_can_view();
 $resident_link = static fn (array $row, int $resident_id): string => $can_view_residents ? '<a class="activity-detail-link" href="resident_view.php?id=' . e((string) $resident_id) . '">' . e(residents_full_name($row)) . '</a>' : e(residents_full_name($row));
 $not_recorded = '<span class="activity-detail-muted">Not recorded</span>';
+$lifecycle = residents_household_lifecycle_ready($connection);
+$closed = households_is_closed($household);
+$same_address = households_same_address($connection, $household);
+// Close Household: only once nobody but (at most) the head still lives there; the head must first be transferred or
+// moved out when others remain.
+// Membership history tabs: Current (still living here) and Historical (left, with the reason).
+$history_tab = ($_GET['history'] ?? '') === 'past' ? 'past' : 'current';
+$history_current = array_values(array_filter($timeline, static fn (array $entry): bool => $entry['left_at'] === null));
+usort($history_current, static fn (array $a, array $b): int => ((int) $b['resident_id'] === $head_id) <=> ((int) $a['resident_id'] === $head_id));   // head first
+$history_past = array_reverse(array_values(array_filter($timeline, static fn (array $entry): bool => $entry['left_at'] !== null)));   // most recent first
+$others = $head_id === null ? $active_members : count(array_filter($members, static fn (array $m): bool => (int) $m['id'] !== $head_id));
 $page_title = 'Household Details'; $active_page = 'households';
 require __DIR__ . '/layout/header.php';
 ?>
@@ -28,24 +39,29 @@ require __DIR__ . '/layout/header.php';
             <a class="announcement-back" href="households.php"><span aria-hidden="true">&larr;</span> Back</a>
             <span class="eyebrow">Household</span>
             <h1><?= e($household['household_no']) ?></h1>
-            <p><?= households_occupancy_badge($active_members) ?> <span class="resident-detail-meta">Registered <?= e(residents_format_date($household['created_at'])) ?></span></p>
+            <p><?= $closed ? households_closed_badge() : households_occupancy_badge($active_members) ?> <span class="resident-detail-meta">Registered <?= e(residents_format_date($household['created_at'])) ?></span></p>
         </div>
-        <?php if ($can_manage): ?>
+        <?php if ($can_manage && $closed): ?>
             <div class="resident-detail-actions">
-                <a class="btn announcement-edit-btn" href="household_manage.php?id=<?= e((string) $household['id']) ?>#add-member">Add member</a>
-                <a class="btn btn-light resident-action-btn" href="household_manage.php?id=<?= e((string) $household['id']) ?>#set-head">Set household head</a>
+                <form method="post" action="household_close.php" class="doc-action-form"><?= csrf_field() ?><input type="hidden" name="id" value="<?= e((string) $household['id']) ?>"><input type="hidden" name="action" value="reopen"><button class="btn btn-light resident-action-btn" type="submit" data-form-confirm="custom" data-dialog-heading="Reopen this household?" data-dialog-message="<?= e('Household ' . $household['household_no'] . ' will take members again. Its history is unchanged.') ?>" data-dialog-confirm="Reopen" data-dialog-dismiss="Cancel">Reopen Household</button></form>
+            </div>
+        <?php elseif ($can_manage): ?>
+            <div class="resident-detail-actions">
+                <a class="btn btn-light resident-action-btn" href="household_manage.php?id=<?= e((string) $household['id']) ?>#set-head">Transfer Head Role</a>
                 <a class="btn btn-light resident-action-btn" href="household_form.php?id=<?= e((string) $household['id']) ?>">Edit Household</a>
+                <?php if ($lifecycle): ?><form method="post" action="household_close.php" class="doc-action-form"><?= csrf_field() ?><input type="hidden" name="id" value="<?= e((string) $household['id']) ?>"><input type="hidden" name="action" value="close"><input type="hidden" name="reason" value=""><button class="btn btn-outline-secondary" type="submit" data-form-confirm="custom" data-dialog-heading="Close this household?" data-dialog-message="<?= e($others > 0 ? 'Household ' . $household['household_no'] . ' still has ' . $others . ' other member' . ($others === 1 ? '' : 's') . '. Move them to another household (or transfer the head role) first.' : 'Household ' . $household['household_no'] . ' will be closed: kept with its history and records, but no longer offered for new members, relief or evacuation.' . ($head_id ? ' The head\'s membership ends today.' : '')) ?>" data-dialog-confirm="Close Household" data-dialog-dismiss="Cancel" data-dialog-reason="Reason (for example: head deceased, family moved away)"<?= $others > 0 ? ' data-dialog-blocked="Move the other members out first."' : '' ?>>Close Household</button></form><?php endif; ?>
                 <form method="post" action="household_delete.php" class="doc-action-form"><?= csrf_field() ?><input type="hidden" name="id" value="<?= e((string) $household['id']) ?>"><input type="hidden" name="return" value="view">
-                    <?php if (households_can_delete($connection, $household)): ?>
+                    <?php if (($delete_reason = households_delete_block_reason($connection, $household)) === null): ?>
                         <button class="btn btn-outline-danger" type="submit" data-form-confirm="custom" data-dialog-heading="Delete this household?" data-dialog-message="<?= e('Household ' . $household['household_no'] . ' has no members or records. It will be removed; the deletion is kept in the audit log.') ?>" data-dialog-confirm="Delete Household" data-dialog-dismiss="Cancel" data-dialog-danger="true">Delete</button>
                     <?php else: ?>
-                        <button class="btn btn-outline-danger" type="submit">Delete</button>
+                        <?= households_delete_blocked_button($household, $delete_reason, 'btn btn-outline-danger') ?>
                     <?php endif; ?>
                 </form>
             </div>
         <?php endif; ?>
     </div>
-    <?php if (!$head_id): ?><div class="dashboard-status warning" role="status">This household has no household head yet.<?= $can_manage ? ($members === [] ? ' Add members first, then set the household head.' : ' Use Set household head to choose one of its members.') : '' ?></div><?php endif; ?>
+    <?php if ($closed): ?><div class="dashboard-status warning" role="status">Closed on <?= e(residents_format_date($household['closed_at'])) ?><?= !empty($household['closed_by_name']) ? ' by ' . e($household['closed_by_name']) : '' ?><?= $household['closed_reason'] ? ': ' . e($household['closed_reason']) : '' ?>. It is kept with its history and records, and is no longer offered for new members, relief or evacuation.</div>
+    <?php elseif (!$head_id): ?><div class="dashboard-status warning" role="status">This household has no household head yet.<?= $can_manage ? ($members === [] ? ' Add members first, then set the household head.' : ' Use Transfer Head Role to choose one of its members.') : '' ?></div><?php endif; ?>
 
     <div class="resident-detail-grid">
         <section class="resident-detail-section">
@@ -57,26 +73,24 @@ require __DIR__ . '/layout/header.php';
                 <div><dt>Address</dt><dd class="resident-wrap"><?= nl2br(e($household['address'])) ?></dd></div>
                 <?php if (array_key_exists('house_no', $household)): ?>
                     <div><dt>House number</dt><dd><?= $detail('house_no') ?></dd></div>
-                    <div><dt>Street</dt><dd><?= $detail('street') ?></dd></div>
-                    <div><dt>Zone</dt><dd><?= $detail('zone') ?></dd></div>
                 <?php endif; ?>
                 <div><dt>Housing type</dt><dd><?= $household['housing_type'] ? e($household['housing_type']) : $not_recorded ?></dd></div>
                 <?php if (array_key_exists('house_ownership', $household)): ?>
                     <div><dt>House ownership</dt><dd><?= $detail('house_ownership') ?></dd></div>
-                    <div><dt>Water source</dt><dd><?= $detail('water_source') ?></dd></div>
-                    <div><dt>Toilet facility</dt><dd><?= $detail('toilet_facility') ?></dd></div>
-                    <div><dt>Has electricity</dt><dd><?= $household['has_electricity'] === null ? $not_recorded : ((int) $household['has_electricity'] === 1 ? 'Yes' : 'No') ?></dd></div>
                 <?php endif; ?>
             </dl>
-            <?php if ($household['notes']): ?><h3 class="resident-subheading">Notes</h3><p class="resident-static resident-wrap"><?= nl2br(e($household['notes'])) ?></p><?php endif; ?>
         </section>
         <section class="resident-detail-section">
             <h2>Occupancy</h2>
             <dl class="activity-detail-list">
                 <div><dt>Household head</dt><dd><?= $head_id ? $resident_link($household, $head_id) : '<span class="activity-detail-muted">No designated Household Head.</span>' ?></dd></div>
-                <div><dt>Active members</dt><dd><?= e((string) $active_members) ?></dd></div>
-                <div><dt>Occupancy status</dt><dd><?= households_occupancy_badge($active_members) ?></dd></div>
+                <div><dt>Household size</dt><dd><?= e((string) $active_members) ?> <span class="activity-detail-muted">active member<?= $active_members === 1 ? '' : 's' ?>, counted live</span></dd></div>
+                <div><dt>Occupancy status</dt><dd><?= $closed ? households_closed_badge() : households_occupancy_badge($active_members) ?></dd></div>
             </dl>
+            <?php if ($same_address !== []): ?>
+                <h3 class="resident-subheading">Other households at this address</h3>
+                <ul class="resident-history"><?php foreach ($same_address as $other): ?><li><strong><a class="activity-detail-link" href="household_view.php?id=<?= e((string) $other['id']) ?>"><?= e($other['household_no']) ?></a></strong><span><?= $other['first_name'] ? 'Head: ' . e(residents_full_name($other)) : 'No head yet' ?> · <?= e((string) $other['active_members']) ?> member<?= (int) $other['active_members'] === 1 ? '' : 's' ?><?= $other['closed_at'] !== null ? ' · Closed' : '' ?></span></li><?php endforeach; ?></ul>
+            <?php endif; ?>
         </section>
     </div>
 
@@ -115,23 +129,52 @@ require __DIR__ . '/layout/header.php';
     </section>
 
     <section class="resident-detail-section">
-        <h2>Household Membership History</h2>
-        <p class="resident-static">Relationships are shown as recorded. The database does not keep a history of past Household Head designations, so only the current designation is shown.</p>
+        <h2 id="membership-history">Household Membership History</h2>
+        <p class="resident-static">Relationships are shown as recorded. Every change of Household Head is recorded in the Activity History.</p>
         <?php if ($timeline === []): ?>
             <p class="resident-pending">No membership records exist for this household.</p>
         <?php else: ?>
-            <ol class="household-timeline">
-                <?php foreach ($timeline as $entry): $is_current = (int) $entry['is_primary'] === 1 && $entry['left_at'] === null; ?>
-                    <li class="<?= $is_current ? 'is-current' : '' ?>">
-                        <div class="household-timeline-top">
-                            <strong><?= $resident_link($entry, (int) $entry['resident_id']) ?></strong>
-                            <span class="resident-status <?= $is_current ? 'resident-status-active' : 'resident-status-inactive' ?>"><?= $is_current ? 'Current' : ((int) $entry['is_primary'] === 1 ? 'Historical' : ($entry['left_at'] === null ? 'Secondary' : 'Historical (secondary)')) ?></span>
-                        </div>
-                        <span>Recorded relationship: <?= $entry['relationship_to_head'] ? e($entry['relationship_to_head']) : 'not recorded' ?><?= $is_current && (int) $entry['resident_id'] === $head_id ? ' · <strong>Currently designated Household Head</strong>' : '' ?></span>
-                        <span>Joined <?= $entry['joined_at'] ? e(residents_format_date($entry['joined_at'])) : 'date not recorded' ?> · <?= $entry['left_at'] ? 'Left ' . e(residents_format_date($entry['left_at'])) : ($is_current ? 'Present' : 'Leave date not recorded') ?></span>
-                    </li>
-                <?php endforeach; ?>
-            </ol>
+            <nav class="announcement-tabs page-tabs" aria-label="Membership history" data-tab-switch="history">
+                <a class="announcement-tab <?= $history_tab === 'current' ? 'active' : '' ?>" href="household_view.php?id=<?= e((string) $id) ?>#membership-history" data-tab="current" aria-current="<?= $history_tab === 'current' ? 'true' : 'false' ?>">Current (<?= count($history_current) ?>)</a>
+                <a class="announcement-tab <?= $history_tab === 'past' ? 'active' : '' ?>" href="household_view.php?id=<?= e((string) $id) ?>&amp;history=past#membership-history" data-tab="past" aria-current="<?= $history_tab === 'past' ? 'true' : 'false' ?>">Historical (<?= count($history_past) ?>)</a>
+            </nav>
+            <div data-tab-panel="current" <?= $history_tab === 'current' ? '' : 'hidden' ?>>
+                <?php if ($history_current === []): ?>
+                    <p class="resident-pending">Nobody currently lives in this household.</p>
+                <?php else: ?>
+                <ol class="household-timeline">
+                    <?php foreach ($history_current as $entry): $is_head = (int) $entry['resident_id'] === $head_id; $is_primary = (int) $entry['is_primary'] === 1; ?>
+                        <li class="<?= $is_primary ? 'is-current' : '' ?>">
+                            <div class="household-timeline-top">
+                                <strong><?= $resident_link($entry, (int) $entry['resident_id']) ?></strong>
+                                <span class="resident-status <?= $is_primary ? 'resident-status-active' : 'resident-status-inactive' ?>"><?= $is_head ? 'Household Head' : ($is_primary ? 'Current' : 'Secondary') ?></span>
+                            </div>
+                            <span>Relationship: <?= $is_head ? 'Household Head' : ($entry['relationship_to_head'] ? e($entry['relationship_to_head']) : 'not recorded') ?></span>
+                            <span>Joined <?= $entry['joined_at'] ? e(residents_format_date($entry['joined_at'])) : 'date not recorded' ?> · Present</span>
+                        </li>
+                    <?php endforeach; ?>
+                </ol>
+                <?php endif; ?>
+            </div>
+            <div data-tab-panel="past" <?= $history_tab === 'past' ? '' : 'hidden' ?>>
+                <?php if ($history_past === []): ?>
+                    <p class="resident-pending">No former members. Members who leave are listed here with the reason.</p>
+                <?php else: ?>
+                <ol class="household-timeline">
+                    <?php foreach ($history_past as $entry): [$reason, $how] = households_leave_reason($entry['left_reason'] ?? null); ?>
+                        <li class="is-past">
+                            <div class="household-timeline-top">
+                                <strong><?= $resident_link($entry, (int) $entry['resident_id']) ?></strong>
+                                <span class="resident-status resident-status-inactive"><?= (int) $entry['is_primary'] === 1 ? 'Historical' : 'Historical (secondary)' ?></span>
+                            </div>
+                            <p class="household-leave-reason"><b>Reason:</b> <?= $reason !== null ? e($reason) : '<span class="activity-detail-muted">Not recorded</span>' ?><?= $how !== null ? ' <small>· ' . e($how) . '</small>' : '' ?></p>
+                            <span>Relationship: <?= $entry['relationship_to_head'] ? e($entry['relationship_to_head']) : 'not recorded' ?></span>
+                            <span>Joined <?= $entry['joined_at'] ? e(residents_format_date($entry['joined_at'])) : 'date not recorded' ?> · Left <?= e(residents_format_date($entry['left_at'])) ?></span>
+                        </li>
+                    <?php endforeach; ?>
+                </ol>
+                <?php endif; ?>
+            </div>
         <?php endif; ?>
     </section>
 </article>

@@ -57,7 +57,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // Staff-encoded registrations are verified in person, so only Active or Pending are offered; other statuses use Status Management.
         $status = (string) ($_POST['status'] ?? 'active');
         if (!in_array($status, ['active', 'pending'], true)) $errors['status'] = 'Select Active or Pending.';
-        $household_check = residents_validate_household($connection, $_POST);
+        $household_check = residents_validate_household($connection, $_POST, true, in_array($_POST['sex'] ?? null, ['male', 'female'], true) ? $_POST['sex'] : null);
         $household = $household_check['values'];
         $errors += $household_check['errors'];
         // Login account: only checked when "Create a login account" is ticked.

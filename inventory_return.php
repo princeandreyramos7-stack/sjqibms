@@ -8,13 +8,15 @@ if (!inventory_ready($connection) || !inventory_borrowing_ready($connection)) { 
 // Mark a borrow as returned. Returned pieces (including damaged ones) go back on hand; missing pieces do not.
 $borrow_id = filter_var($_GET['borrow'] ?? $_POST['borrow'] ?? null, FILTER_VALIDATE_INT) ?: 0;
 $find = static function (bool $lock = false) use ($connection, $borrow_id): ?array {
-    $statement = $connection->prepare('SELECT b.*, i.item_code, i.name AS item_name, i.unit FROM inventory_borrow_records b INNER JOIN inventory_items i ON i.id = b.item_id WHERE b.id = :id LIMIT 1' . ($lock ? ' FOR UPDATE' : ''));
+    $statement = $connection->prepare('SELECT b.*, i.item_code, i.name AS item_name, i.unit, i.category_id FROM inventory_borrow_records b INNER JOIN inventory_items i ON i.id = b.item_id WHERE b.id = :id LIMIT 1' . ($lock ? ' FOR UPDATE' : ''));
     $statement->execute(['id' => $borrow_id]);
     return $statement->fetch() ?: null;
 };
 $borrow = $find();
-if ($borrow === null) { http_response_code(404); exit('Borrow record not found.'); }
+if ($borrow === null || !inventory_item_visible($connection, $borrow)) { http_response_code(404); exit('Borrow record not found.'); }   // Treasurer: no Medical items
 if ($borrow['actual_return_date'] !== null) { flash('inventory_error', $borrow['borrow_code'] . ' was already returned.'); redirect('inventory_borrowed.php'); }
+// Items lent on a Borrower's Slip are returned on the slip, so the return is recorded with the slip and signed there.
+if (!empty($borrow['slip_id']) && inventory_slips_ready($connection)) redirect('inventory_slip_return.php?id=' . (int) $borrow['slip_id']);
 
 $values = ['actual_return_date' => date('Y-m-d'), 'missing_quantity' => '0', 'damaged_quantity' => '0', 'return_condition' => 'good', 'return_remarks' => ''];
 $errors = [];

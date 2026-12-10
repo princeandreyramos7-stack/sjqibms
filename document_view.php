@@ -18,6 +18,14 @@ $back = $is_staff ? 'documents.php' . (preg_match('/^[A-Za-z0-9_=&%+.\-]{1,300}$
 $released = null;
 foreach ($history as $entry) if ($entry['action'] === 'document_released') $released = $entry;
 $not_recorded = '<span class="activity-detail-muted">Not recorded</span>';
+// Certificate of Indigency: the requester's household and its size (live), to help staff verify the request. The
+// decision stays with the staff (nothing is approved automatically).
+$indigency = null;
+if ($is_staff && $request['document_type'] === 'Certificate of Indigency') {
+    require_once __DIR__ . '/includes/households.php';
+    $membership = residents_current_membership($connection, (int) $request['resident_id']);
+    $indigency = ['household' => $membership ? households_find($connection, (int) $membership['household_id']) : null];
+}
 // Fees: copies × fee per copy (fixed at approval) and the Financial Management record created at release.
 $fees_ready = documents_fees_ready($connection);
 $amount = $fees_ready ? documents_amount($connection, $request) : null;
@@ -104,6 +112,21 @@ require __DIR__ . '/layout/header.php';
                 </ul>
             <?php endif; ?>
         </section>
+
+        <?php if ($indigency !== null): $hh = $indigency['household']; ?>
+        <section class="dashboard-panel document-info-panel" aria-labelledby="indigency-heading">
+            <h2 id="indigency-heading">Indigency Check</h2>
+            <?php if ($hh === null): ?>
+                <p class="resident-static">The requester has no current household, so there is no household size to check. Verify with the requester before deciding.</p>
+            <?php else: ?>
+                <dl class="activity-detail-list">
+                    <div><dt>Household</dt><dd><a class="activity-detail-link" href="household_view.php?id=<?= e((string) $hh['id']) ?>"><?= e($hh['household_no']) ?></a></dd></div>
+                    <div><dt>Household size</dt><dd><?= e((string) (int) $hh['active_members']) ?> active member<?= (int) $hh['active_members'] === 1 ? '' : 's' ?></dd></div>
+                </dl>
+            <?php endif; ?>
+            <p class="resident-static">For reference only: the request is not approved or rejected automatically. The decision stays with the staff.</p>
+        </section>
+        <?php endif; ?>
 
         <section class="dashboard-panel document-info-panel">
             <h2>Processing</h2>

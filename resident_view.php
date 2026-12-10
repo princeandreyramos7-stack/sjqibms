@@ -3,6 +3,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/includes/residents.php';
 require_once __DIR__ . '/includes/documents.php';
 require_once __DIR__ . '/includes/health.php';
+require_once __DIR__ . '/includes/finance.php';
 residents_require_view();
 $connection = db();
 $id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
@@ -35,6 +36,12 @@ if ($can_see_health) {
     $statement->execute(['id' => $id]);
     $health_records = $statement->fetchAll();
 }
+// Disbursements (DVs) paid or to be paid to this resident: shown only to Financial Management (Treasurer and Admin).
+$can_see_payments = finance_can('view') && finance_ready($connection);
+$payments = $can_see_payments ? finance_resident_payments($connection, $id) : [];
+$paid_total = 0;
+foreach ($payments as $payment) if ($payment['status'] === 'released') $paid_total += finance_cents($payment['amount']);
+$paid_count = count(array_filter($payments, static fn (array $p): bool => $p['status'] === 'released'));
 $page_title = 'Resident Details'; $active_page = 'residents';
 require __DIR__ . '/layout/header.php';
 ?>
@@ -152,6 +159,48 @@ require __DIR__ . '/layout/header.php';
                             <?php if ($document['status'] === 'released' && $document['released_at']): ?><p>Issued <?= e(documents_format_datetime($document['released_at'])) ?></p><?php endif; ?>
                             <p><?= e($document['purpose']) ?></p>
                             <div class="management-actions"><a class="btn btn-sm btn-outline-primary" href="document_view.php?id=<?= e((string) $document['id']) ?>">View</a></div>
+                        </li>
+                    <?php endforeach; ?>
+                </ul>
+            <?php endif; ?>
+        </section>
+    <?php endif; ?>
+
+    <?php if ($can_see_payments): ?>
+        <section class="resident-detail-section resident-documents" id="payments" aria-labelledby="resident-payments-heading">
+            <div class="resident-documents-head">
+                <div>
+                    <h2 id="resident-payments-heading">Payments received</h2>
+                    <p class="resident-detail-meta"><?= e((string) count($payments)) ?> disbursement voucher<?= count($payments) === 1 ? '' : 's' ?> · <?= e((string) $paid_count) ?> released, <?= e(finance_peso(finance_from_cents($paid_total))) ?> paid</p>
+                </div>
+            </div>
+            <?php if ($payments === []): ?>
+                <p class="resident-static">No disbursements are linked to this resident.</p>
+            <?php else: ?>
+                <div class="resident-table-wrap">
+                    <table class="resident-table">
+                        <thead><tr><th scope="col">DV No.</th><th scope="col">Date</th><th scope="col">Particulars</th><th scope="col">Amount</th><th scope="col">Status</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+                        <tbody>
+                        <?php foreach ($payments as $payment): ?>
+                            <tr>
+                                <td class="resident-id"><?= e($payment['reference_no']) ?></td>
+                                <td><?= e(finance_format_date($payment['transaction_date'])) ?><?php if ($payment['status'] === 'released' && $payment['release_date']): ?><br><span class="activity-detail-muted">Released <?= e(finance_format_date($payment['release_date'])) ?></span><?php endif; ?></td>
+                                <td class="resident-wrap"><?= e($payment['description']) ?><br><span class="activity-detail-muted"><?= e($payment['category_name']) ?></span></td>
+                                <td class="resident-amount"><?= e(finance_peso($payment['amount'])) ?></td>
+                                <td><?= finance_status_badge($payment['status']) ?></td>
+                                <td class="document-actions-cell"><a class="btn btn-sm btn-outline-primary" href="finance_view.php?id=<?= e((string) $payment['id']) ?>">View</a></td>
+                            </tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+                <ul class="resident-cards">
+                    <?php foreach ($payments as $payment): ?>
+                        <li class="resident-card">
+                            <div class="resident-card-top"><strong><?= e(finance_peso($payment['amount'])) ?></strong><?= finance_status_badge($payment['status']) ?></div>
+                            <p><?= e($payment['reference_no']) ?> · <?= e(finance_format_date($payment['transaction_date'])) ?></p>
+                            <p><?= e($payment['description']) ?></p>
+                            <div class="management-actions"><a class="btn btn-sm btn-outline-primary" href="finance_view.php?id=<?= e((string) $payment['id']) ?>">View</a></div>
                         </li>
                     <?php endforeach; ?>
                 </ul>

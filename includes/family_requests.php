@@ -30,7 +30,7 @@ function fam_requester(PDO $connection): array
     $statement->execute(['user_id' => current_user()['id']]);
     $row = $statement->fetch();
     if (!$row) return ['state' => 'unlinked', 'profile' => null];
-    if ((int) $row['user_id'] !== (int) current_user()['id'] || !in_array($row['role'], ['resident', 'health_worker', 'treasurer'], true) || $row['account_status'] !== 'active') return ['state' => 'ambiguous', 'profile' => null];
+    if ((int) $row['user_id'] !== (int) current_user()['id'] || !in_array($row['role'], ['resident', 'health_worker'], true) || $row['account_status'] !== 'active') return ['state' => 'ambiguous', 'profile' => null];
     if ($row['status'] !== 'active') return ['state' => 'inactive', 'profile' => $row];
     return ['state' => 'verified', 'profile' => $row];
 }

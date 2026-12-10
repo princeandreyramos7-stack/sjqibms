@@ -7,7 +7,7 @@ if (!inventory_ready($connection)) { flash('inventory_error', 'Inventory needs i
 
 $id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT) ?: null;
 $record = $id ? inventory_find($connection, $id) : null;
-if ($id && !$record) { http_response_code(404); exit('Inventory item not found.'); }
+if ($id) inventory_require_item_visible($connection, $record);   // Treasurer: no Medical items
 if ($record && $record['archived_at'] !== null) { flash('inventory_error', 'Restore this item before editing it.'); redirect('inventory_view.php?id=' . $id); }
 $is_edit = $record !== null;
 $fields = inventory_fields();
@@ -84,6 +84,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $categories = inventory_list($connection, 'categories', $record ? (int) $record['category_id'] : null);
+if (inventory_hide_medical()) $categories = array_values(array_filter($categories, static fn (array $row): bool => (int) $row['id'] !== (int) inventory_medical_category_id($connection)));
 $locations = inventory_list($connection, 'locations', $record ? (int) $record['location_id'] : null);
 $field_class = static fn (string $field): string => isset($errors[$field]) ? ' is-invalid' : '';
 $field_error = static fn (string $field): string => isset($errors[$field]) ? '<div class="invalid-feedback">' . e($errors[$field]) . '</div>' : '';

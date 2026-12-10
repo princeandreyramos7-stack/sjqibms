@@ -185,6 +185,8 @@ require __DIR__ . '/layout/header.php';
     </div>
     <?php if ($success = flash('resident_success')): ?><div class="announcement-flash" role="status"><?= e($success) ?></div><?php endif; ?>
     <?php if ($failure = flash('resident_error')): ?><div class="dashboard-status warning" role="alert"><?= e($failure) ?></div><?php endif; ?>
+    <?php // Managers are told why "+ New Purok" / "+ New Sector" are missing: the database update has not been imported yet. ?>
+    <?php if ($can_manage && !$groups_ready): ?><div class="dashboard-status warning" role="status">Adding, archiving and deleting Puroks and Sectors needs the database update <strong>database/migrations/20261207_resident_puroks_sectors.sql</strong>. Ask the System Administrator to import it (after a backup); until then Purok 1–4 and PWD / Solo Parent are used as before.</div><?php endif; ?>
     <section class="dashboard-panel resident-list-panel">
         <form class="resident-filters" method="get" action="residents.php" data-live-search data-live-target="#resident-results">
             <input type="hidden" name="view" value="<?= e($view) ?>" data-folder-view-input>

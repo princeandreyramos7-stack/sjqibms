@@ -64,3 +64,7 @@ body.fnp-page { margin: 0; background: #e9eeeb; color: #111; font-family: Arial,
 .fnp-balance td { font-weight: 700; background: #f4f7f5; }
 .fnp-detail td { color: #444; font-size: 8pt; }
 .fnp-detail td:first-child { padding-left: 5mm; }
+
+/* Disbursement Voucher (finance_dv_print.php) */
+.fnp-void { margin: 0 0 3mm; padding: 1.5mm; border: .4mm solid #a12a2a; color: #a12a2a; font-weight: 700; letter-spacing: .5pt; text-align: center; }
+.fnp-signatures-three { grid-template-columns: repeat(3, 1fr); gap: 10mm; }

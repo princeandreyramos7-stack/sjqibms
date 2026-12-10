@@ -12,7 +12,7 @@ $id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT) ?: null;
 $state = inventory_list_state($_GET, $connection);
 if ($id !== null) {
     $one = inventory_find($connection, $id);
-    if ($one === null) { http_response_code(404); exit('Inventory item not found.'); }
+    inventory_require_item_visible($connection, $one);   // Treasurer: no Medical items
     $labels = [$one];
     $copies = max(1, min(21, (int) ($_GET['copies'] ?? 1)));
     $labels = array_fill(0, $copies, $one);

@@ -12,13 +12,21 @@ require_once __DIR__ . '/disaster_recovery.php';   // incidents, evacuations, da
 //     module never creates financial transactions; the linked cash never exceeds the disbursement amount.
 //   * Status: Scheduled (planned; no stock is deducted) → Given (stock deducted) or Void (kept on record with a reason;
 //     items of a Given record return to stock). Records are never deleted.
-//   * Priority group: PWD and Solo Parent from the resident profile (for a household, from its current members), saved as
-//     a snapshot when the record is made; no group = All residents.
-// Access: role_can('assistance.manage') records and edits (System Administrator, Secretary, Officials, Punong Barangay);
-// everyone with the menu item can view and print.
+//   * Priority group: PWD and Solo Parent from the resident profile and Senior Citizen (60+, from the birth date; for a
+//     household, from its current members), saved as a snapshot when the record is made; no group = All residents.
+//   * Payouts (migration 20261210_relief_assistance_payouts): the Scheduled records made at once for a group are one
+//     payout (PAY-2026-0001) with its progress, Distribution Sheet, proof files and Close Payout (the records not claimed
+//     are voided with the reason). The staff member who released each record is kept (given_by).
+// Access: role_can('assistance.manage') records, edits, voids and closes payouts (System Administrator, Secretary,
+// Officials, Punong Barangay); role_can('assistance.release') also marks Scheduled assistance as Given and uploads proof
+// (the Treasurer, as the officer who releases cash and supplies). Everyone with the menu item can view and print.
+// The Treasurer never sees Medical or Medicine Assistance, nor records with Medical inventory items (health information
+// stays with the Health Workers; see assistance_hidden_sql()).
 
 const ASSISTANCE_MAX_LINES = 10;
 const ASSISTANCE_PURPOSE_MIN = 10;
+const ASSISTANCE_FILE_MAX_BYTES = 10 * 1024 * 1024;
+const ASSISTANCE_SENIOR_AGE = 60;
 
 function assistance_ready(PDO $connection): bool
 {
@@ -41,6 +49,12 @@ function assistance_can_manage(): bool
     return assistance_can_view() && role_can('assistance.manage');
 }
 
+// Marks Scheduled assistance as Given (releases it) and uploads proof: the managers and the Treasurer.
+function assistance_can_release(): bool
+{
+    return assistance_can_view() && role_can('assistance.release');
+}
+
 function assistance_require_view(): void
 {
     require_auth();
@@ -51,6 +65,65 @@ function assistance_require_manage(): void
 {
     require_auth();
     if (!assistance_can_manage()) { http_response_code(403); exit('Access denied.'); }
+}
+
+function assistance_require_release(): void
+{
+    require_auth();
+    if (!assistance_can_release()) { http_response_code(403); exit('Access denied.'); }
+}
+
+// Payouts, Senior Citizen, Released by and proof files (migration 20261210_relief_assistance_payouts).
+function assistance_payouts_ready(?PDO $connection = null): bool
+{
+    static $ready = null;
+    if ($ready === null) {
+        try {
+            $connection ??= db();
+            $tables = (int) $connection->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('assistance_payouts', 'assistance_attachments')")->fetchColumn();
+            $columns = (int) $connection->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'assistance_distributions' AND (COLUMN_NAME IN ('payout_id', 'given_by', 'given_at') OR (COLUMN_NAME = 'priority_groups' AND COLUMN_TYPE LIKE '%senior%'))")->fetchColumn();
+            $ready = $tables === 2 && $columns === 4;
+        } catch (PDOException) {
+            $ready = false;
+        }
+    }
+    return $ready;
+}
+
+// ── Health information (the Treasurer) ──────────────────────────────────────────
+
+// The Treasurer never sees Medical or Medicine Assistance, nor any record with a Medical inventory item.
+function assistance_hide_health(): bool
+{
+    return has_role('treasurer');
+}
+
+function assistance_health_categories(): array
+{
+    return ['medical', 'medicine'];
+}
+
+// Extra WHERE condition (" AND ...") on an assistance_distributions alias; '' for everyone but the Treasurer. Built from
+// constants only (no user input).
+function assistance_hidden_sql(string $alias = 'a'): string
+{
+    if (!assistance_hide_health()) return '';
+    return " AND $alias.assistance_type NOT IN ('medical', 'medicine') AND NOT EXISTS (SELECT 1 FROM assistance_items hx INNER JOIN inventory_items hi ON hi.id = hx.item_id INNER JOIN inventory_categories hc ON hc.id = hi.category_id WHERE hx.distribution_id = $alias.id AND hc.name = 'Medical')";
+}
+
+// Whether the signed-in user may see this record (assistance_find() row).
+function assistance_record_visible(PDO $connection, array $entry): bool
+{
+    if (!assistance_hide_health()) return true;
+    $statement = $connection->prepare('SELECT COUNT(*) FROM assistance_distributions a WHERE a.id = :id' . assistance_hidden_sql('a'));
+    $statement->execute(['id' => (int) $entry['id']]);
+    return (int) $statement->fetchColumn() === 1;
+}
+
+// Categories offered in filters (the Treasurer's lists have no Medical or Medicine Assistance).
+function assistance_visible_categories(): array
+{
+    return assistance_hide_health() ? array_diff_key(assistance_categories(), array_flip(assistance_health_categories())) : assistance_categories();
 }
 
 // ── Lists ───────────────────────────────────────────────────────────────────────
@@ -87,9 +160,68 @@ function assistance_statuses(): array
     return ['scheduled' => 'Scheduled', 'given' => 'Given', 'void' => 'Void'];
 }
 
+// Senior Citizen needs the migration (the SET column gets the value 'senior').
 function assistance_priority_groups(): array
 {
-    return ['pwd' => 'PWD', 'solo_parent' => 'Solo Parent'];
+    return ['pwd' => 'PWD', 'solo_parent' => 'Solo Parent'] + (assistance_payouts_ready() ? ['senior' => 'Senior Citizen'] : []);
+}
+
+// Born on or before this date = Senior Citizen (60 years and above) today.
+function assistance_senior_cutoff(): string
+{
+    return (new DateTimeImmutable('today'))->modify('-' . ASSISTANCE_SENIOR_AGE . ' years')->format('Y-m-d');
+}
+
+// The groups that receive one Scheduled record each (a payout list): residents, or households for All households.
+// The sectors added in Residents (4P's and others) follow as 'sector_<id>'.
+function assistance_payout_groups(): array
+{
+    return ['all' => 'All residents', 'households' => 'All households', 'pwd' => 'PWD', 'solo_parent' => 'Solo Parent'] + (assistance_payouts_ready() ? ['senior' => 'Senior Citizens'] : []) + assistance_sector_groups();
+}
+
+// Every sector added in Residents (not PWD / Solo Parent, which are their own groups): id => ['name', 'archived'].
+// Archived sectors are kept so older payouts still show their name; read once per request.
+function assistance_sector_rows(): array
+{
+    static $rows = null;
+    if ($rows !== null) return $rows;
+    $rows = [];
+    foreach (residents_custom_sectors(db(), true) as $sector) $rows[(int) $sector['id']] = ['name' => (string) $sector['name'], 'archived' => $sector['archived_at'] !== null];
+    return $rows;
+}
+
+// The sectors offered as payout groups: 'sector_4' => "4P's" (archived sectors are left out).
+function assistance_sector_groups(): array
+{
+    $groups = [];
+    foreach (assistance_sector_rows() as $id => $sector) if (!$sector['archived']) $groups['sector_' . $id] = $sector['name'];
+    return $groups;
+}
+
+// The sector id of a 'sector_<id>' group still offered, or null.
+function assistance_sector_id(string $group): ?int
+{
+    return isset(assistance_sector_groups()[$group]) ? (int) substr($group, 7) : null;
+}
+
+// Who a payout was for: the group name, or the sector name for a sector payout.
+function assistance_payout_group_label(array $payout): string
+{
+    if ($payout['recipient_group'] === 'sector') {
+        $sector = assistance_sector_rows()[(int) ($payout['sector_id'] ?? 0)] ?? null;
+        return $sector === null ? 'Sector' : $sector['name'] . ($sector['archived'] ? ' (archived sector)' : '');
+    }
+    return assistance_payout_groups()[$payout['recipient_group']] ?? (string) $payout['recipient_group'];
+}
+
+function assistance_payout_statuses(): array
+{
+    return ['open' => 'Open', 'closed' => 'Closed'];
+}
+
+function assistance_attachment_kinds(): array
+{
+    return ['signed_list' => 'Signed distribution sheet', 'acknowledgment' => 'Signed acknowledgment', 'photo' => 'Photo of the distribution', 'other' => 'Other proof'];
 }
 
 function assistance_status_badge(string $status): string
@@ -152,10 +284,17 @@ function assistance_resident(PDO $connection, int $id): ?array
 // Household with its head's name, current active members and their priority groups.
 function assistance_household(PDO $connection, int $id): ?array
 {
-    $statement = $connection->prepare("SELECT h.id, h.household_no, h.purok, h.address, hr.first_name, hr.middle_name, hr.last_name, hr.suffix, (SELECT COUNT(*) FROM resident_households rh INNER JOIN residents m ON m.id = rh.resident_id WHERE rh.household_id = h.id AND rh.left_at IS NULL AND m.status = 'active') AS members, (SELECT COALESCE(MAX(m.is_pwd), 0) FROM resident_households rh INNER JOIN residents m ON m.id = rh.resident_id WHERE rh.household_id = h.id AND rh.left_at IS NULL AND m.status = 'active') AS has_pwd, (SELECT COALESCE(MAX(m.is_solo_parent), 0) FROM resident_households rh INNER JOIN residents m ON m.id = rh.resident_id WHERE rh.household_id = h.id AND rh.left_at IS NULL AND m.status = 'active') AS has_solo_parent FROM households h LEFT JOIN residents hr ON hr.id = h.household_head_resident_id WHERE h.id = :id LIMIT 1");
-    $statement->execute(['id' => $id]);
+    $statement = $connection->prepare(assistance_household_columns($connection) . ' FROM households h LEFT JOIN residents hr ON hr.id = h.household_head_resident_id WHERE h.id = :id LIMIT 1');
+    $statement->execute(['id' => $id, 'senior' => assistance_senior_cutoff()]);
     $row = $statement->fetch();
     return $row ?: null;
+}
+
+// SELECT list of a household with its head, current active members and their priority groups (needs :senior).
+function assistance_household_columns(PDO $connection): string
+{
+    $members = "FROM resident_households rh INNER JOIN residents m ON m.id = rh.resident_id WHERE rh.household_id = h.id AND rh.left_at IS NULL AND m.status = 'active'";
+    return "SELECT h.id, h.household_no, h.purok, h.address, hr.first_name, hr.middle_name, hr.last_name, hr.suffix, (SELECT COUNT(*) $members) AS members, (SELECT COALESCE(MAX(m.is_pwd), 0) $members) AS has_pwd, (SELECT COALESCE(MAX(m.is_solo_parent), 0) $members) AS has_solo_parent, (SELECT COALESCE(MAX(m.birth_date IS NOT NULL AND m.birth_date <= :senior), 0) $members) AS has_senior" . (residents_household_lifecycle_ready($connection) ? ', h.closed_at' : ', NULL AS closed_at');
 }
 
 // Full names of the household's current active members (for "Received by").
@@ -176,6 +315,21 @@ function assistance_receiver_error(PDO $connection, string $type, int $beneficia
     return $type === 'household' ? 'The receiver is not a current member of this household. Enter their relationship to the household (representative).' : 'The receiver is not the beneficiary. Enter their relationship to the beneficiary (representative).';
 }
 
+// "received it on Dec 8, 2026 (AST-2026-0004), received by Juan Dela Cruz" / "is scheduled for ..." from a record row.
+function assistance_claim_text(array $record): string
+{
+    $given = ($record['status'] ?? 'given') === 'given';
+    return ($given ? 'received it on ' : 'is scheduled to receive it on ') . disaster_format_date($record['given_on']) . ' (' . $record['reference_no'] . ')' . ($given && trim((string) ($record['received_by'] ?? '')) !== '' ? ', received by ' . trim((string) $record['received_by']) : '');
+}
+
+// Claim status of a household for an incident (or null when not yet served): the first record that is not void.
+function assistance_household_claim(PDO $connection, int $household_id, int $incident_id): ?array
+{
+    $statement = $connection->prepare("SELECT reference_no, given_on, status, received_by FROM assistance_distributions WHERE household_id = :household AND incident_id = :incident AND status <> 'void' ORDER BY given_on, id LIMIT 1");
+    $statement->execute(['household' => $household_id, 'incident' => $incident_id]);
+    return $statement->fetch() ?: null;
+}
+
 function assistance_household_label(array $household): string
 {
     $head = trim(residents_full_name($household));
@@ -185,9 +339,12 @@ function assistance_household_label(array $household): string
 // Priority groups of a resident or household row.
 function assistance_beneficiary_groups(string $type, array $row): array
 {
+    $senior = isset(assistance_priority_groups()['senior']) && ($type === 'household'
+        ? (int) ($row['has_senior'] ?? 0) === 1
+        : ($age = residents_age($row['birth_date'] ?? null)) !== null && $age >= ASSISTANCE_SENIOR_AGE);
     return $type === 'household'
-        ? array_values(array_filter([(int) $row['has_pwd'] === 1 ? 'pwd' : null, (int) $row['has_solo_parent'] === 1 ? 'solo_parent' : null]))
-        : array_values(array_filter([(int) $row['is_pwd'] === 1 ? 'pwd' : null, (int) $row['is_solo_parent'] === 1 ? 'solo_parent' : null]));
+        ? array_values(array_filter([(int) $row['has_pwd'] === 1 ? 'pwd' : null, (int) $row['has_solo_parent'] === 1 ? 'solo_parent' : null, $senior ? 'senior' : null]))
+        : array_values(array_filter([(int) $row['is_pwd'] === 1 ? 'pwd' : null, (int) $row['is_solo_parent'] === 1 ? 'solo_parent' : null, $senior ? 'senior' : null]));
 }
 
 // Name for lists and the printout from a joined assistance row (see assistance_select()).
@@ -209,7 +366,22 @@ function assistance_beneficiary_purok(array $row): string
 
 function assistance_select(): string
 {
-    return "SELECT a.*, r.first_name, r.middle_name, r.last_name, r.suffix, r.purok AS r_purok, h.household_no, h.purok AS h_purok, hr.first_name AS head_first_name, hr.middle_name AS head_middle_name, hr.last_name AS head_last_name, hr.suffix AS head_suffix, d.reference_no AS incident_reference, d.title AS incident_title, f.reference_no AS finance_reference, f.amount AS finance_amount, f.release_date AS finance_release_date, cu.name AS created_by_name, uu.name AS updated_by_name, au.name AS archived_by_name FROM assistance_distributions a LEFT JOIN residents r ON r.id = a.resident_id LEFT JOIN households h ON h.id = a.household_id LEFT JOIN residents hr ON hr.id = h.household_head_resident_id LEFT JOIN drr_records d ON d.id = a.incident_id LEFT JOIN finance_transactions f ON f.id = a.finance_transaction_id LEFT JOIN users cu ON cu.id = a.created_by LEFT JOIN users uu ON uu.id = a.updated_by LEFT JOIN users au ON au.id = a.archived_by";
+    // After the payouts migration: who released it (given_by) and the payout. Before it, the same columns are NULL.
+    $upgrade = assistance_payouts_ready()
+        ? ['gu.name AS given_by_name, p.payout_no, p.status AS payout_status', ' LEFT JOIN users gu ON gu.id = a.given_by LEFT JOIN assistance_payouts p ON p.id = a.payout_id']
+        : ['NULL AS given_by_name, NULL AS given_at, NULL AS payout_id, NULL AS payout_no, NULL AS payout_status', ''];
+    return "SELECT a.*, r.first_name, r.middle_name, r.last_name, r.suffix, r.purok AS r_purok, h.household_no, h.purok AS h_purok, hr.first_name AS head_first_name, hr.middle_name AS head_middle_name, hr.last_name AS head_last_name, hr.suffix AS head_suffix, d.reference_no AS incident_reference, d.title AS incident_title, f.reference_no AS finance_reference, f.amount AS finance_amount, f.release_date AS finance_release_date, cu.name AS created_by_name, uu.name AS updated_by_name, au.name AS archived_by_name, {$upgrade[0]} FROM assistance_distributions a LEFT JOIN residents r ON r.id = a.resident_id LEFT JOIN households h ON h.id = a.household_id LEFT JOIN residents hr ON hr.id = h.household_head_resident_id LEFT JOIN drr_records d ON d.id = a.incident_id LEFT JOIN finance_transactions f ON f.id = a.finance_transaction_id LEFT JOIN users cu ON cu.id = a.created_by LEFT JOIN users uu ON uu.id = a.updated_by LEFT JOIN users au ON au.id = a.archived_by{$upgrade[1]}";
+}
+
+// Cash from the Barangay Fund with no disbursement (DV) linked: a reminder, not a block (K9).
+function assistance_missing_dv(array $row): bool
+{
+    return assistance_form_of($row) === 'cash' && ($row['source'] ?? null) === 'barangay_fund' && $row['finance_transaction_id'] === null && ($row['status'] ?? '') !== 'void';
+}
+
+function assistance_missing_dv_sql(string $alias = 'a'): string
+{
+    return "$alias.assistance_form = 'cash' AND $alias.source = 'barangay_fund' AND $alias.finance_transaction_id IS NULL";
 }
 
 function assistance_find(PDO $connection, int $id, bool $lock = false): ?array
@@ -244,7 +416,7 @@ function assistance_given_text(array $row, array $lines): string
 function assistance_history(PDO $connection, array $entry, int $limit = 10): array
 {
     $column = $entry['household_id'] !== null ? 'household_id' : 'resident_id';
-    $statement = $connection->prepare("SELECT a.id, a.reference_no, a.assistance_type, a.purpose, a.cash_amount, a.given_on, a.status FROM assistance_distributions a WHERE a.$column = :beneficiary AND a.id <> :id AND a.status <> 'void' ORDER BY a.given_on DESC, a.id DESC LIMIT " . (int) $limit);
+    $statement = $connection->prepare("SELECT a.id, a.reference_no, a.assistance_type, a.purpose, a.cash_amount, a.given_on, a.status FROM assistance_distributions a WHERE a.$column = :beneficiary AND a.id <> :id AND a.status <> 'void'" . assistance_hidden_sql('a') . " ORDER BY a.given_on DESC, a.id DESC LIMIT " . (int) $limit);
     $statement->execute(['beneficiary' => $entry[$column], 'id' => (int) $entry['id']]);
     return $statement->fetchAll();
 }
@@ -380,9 +552,9 @@ function assistance_input(array $input): array
 {
     return [
         'record_as' => (string) ($input['record_as'] ?? 'given') === 'scheduled' ? 'scheduled' : 'given',
-        // The Beneficiary buttons: All residents (all), PWD, Solo Parent — everyone in the group — or One resident (resident)
-        // or Household. The groups are residents.
-        'beneficiary_choice' => in_array((string) ($input['beneficiary_type'] ?? ''), ['all', 'resident', 'pwd', 'solo_parent', 'household'], true) ? (string) $input['beneficiary_type'] : 'resident',
+        // The Beneficiary buttons: a payout group — All residents (all), All households (households), PWD, Solo Parent,
+        // Senior Citizens — where everyone in it receives it, or One resident (resident) or Household.
+        'beneficiary_choice' => in_array((string) ($input['beneficiary_type'] ?? ''), array_merge(array_keys(assistance_payout_groups()), ['resident', 'household']), true) ? (string) $input['beneficiary_type'] : 'resident',
         'beneficiary_type' => (string) ($input['beneficiary_type'] ?? 'resident') === 'household' ? 'household' : 'resident',
         'resident_id' => trim((string) ($input['resident_id'] ?? '')),
         'household_id' => trim((string) ($input['household_id'] ?? '')),
@@ -402,6 +574,8 @@ function assistance_input(array $input): array
         'remarks' => residents_collapse($input['remarks'] ?? ''),
         'lines' => assistance_lines($input),
         'confirm_duplicate' => (string) ($input['confirm_duplicate'] ?? '') === '1',
+        // All residents: residents below 18 are included only after this is ticked (see assistance_create_group()).
+        'confirm_minors' => (string) ($input['confirm_minors'] ?? '') === '1',
     ];
 }
 
@@ -419,6 +593,7 @@ function assistance_values_from(array $entry, array $lines): array
         'received_by' => (string) $entry['received_by'], 'receiver_relationship' => (string) ($entry['receiver_relationship'] ?? ''), 'document_no' => (string) ($entry['document_no'] ?? ''), 'remarks' => (string) ($entry['remarks'] ?? ''),
         'lines' => array_map(static fn (array $line): array => ['item_id' => (string) $line['item_id'], 'quantity' => (string) $line['quantity']], $lines),
         'confirm_duplicate' => false,
+        'confirm_minors' => false,
     ];
 }
 
@@ -449,6 +624,7 @@ function assistance_validate(PDO $connection, array $input, ?array $existing = n
         $household_id = filter_var($values['household_id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         $household = $household_id ? assistance_household($connection, $household_id) : null;
         if ($household === null) $errors['beneficiary'] = 'Select a household from the household records.';
+        elseif (!$limited && $household['closed_at'] !== null) $errors['beneficiary'] = 'Household ' . $household['household_no'] . ' is closed, so it can no longer receive assistance.';
         elseif (!$limited && (int) $household['members'] === 0) $errors['beneficiary'] = 'This household has no current active members.';
         else { $resolved['beneficiary'] = $household; $resolved['groups'] = assistance_beneficiary_groups('household', $household); $resolved['name'] = assistance_household_label($household); $resolved['default_receiver'] = trim(residents_full_name($household)); }
     } elseif (!$group) {
@@ -474,6 +650,9 @@ function assistance_validate(PDO $connection, array $input, ?array $existing = n
         if (!array_key_exists($values['assistance_type'], assistance_categories())) $errors['assistance_type'] = 'Select the assistance category.';
         if (!array_key_exists($values['assistance_form'], assistance_forms())) $errors['assistance_form'] = 'Select the form of assistance.';
         if (!array_key_exists($values['source'], assistance_sources())) $errors['source'] = 'Select the source.';
+        // Combinations that contradict themselves (the other category / form pairs are allowed, e.g. cash for medicine).
+        if (!isset($errors['assistance_type']) && $values['assistance_type'] === 'cash' && $values['assistance_form'] === 'in_kind') $errors['assistance_type'] = 'Cash Assistance is given as Cash. Choose another category for Inventory items (e.g. Food or Rice Assistance).';
+        if (!isset($errors['source']) && $values['source'] === 'barangay_inventory' && $values['assistance_form'] === 'cash') $errors['source'] = 'Barangay Inventory gives items, not cash. Choose where the cash came from (e.g. Barangay Fund).';
     }
     // Who gave it must be known for donations, NGOs and other sources (name of the donor, organization or program).
     if (in_array($values['source'], assistance_sources_needing_details(), true) && (mb_strlen($values['source_details']) < 2 || mb_strlen($values['source_details']) > 150)) $errors['source_details'] = $values['source'] === 'donation' ? 'Enter the name of the donor (2 to 150 characters).' : ($values['source'] === 'ngo' ? 'Enter the name of the NGO (2 to 150 characters).' : 'Describe the source (2 to 150 characters).');
@@ -527,14 +706,33 @@ function assistance_validate(PDO $connection, array $input, ?array $existing = n
     if ($values['document_no'] !== '' && (mb_strlen($values['document_no']) > 60 || !preg_match('/^[\p{L}0-9][\p{L}0-9 .\/#\-]*$/u', $values['document_no']))) $errors['document_no'] = 'Enter a reference of up to 60 letters, numbers, spaces, dots, slashes, # or dashes.';
     if (mb_strlen($values['remarks']) > 500) $errors['remarks'] = 'Keep the remarks to 500 characters.';
 
-    // Same beneficiary again (not void): same incident, or same purpose when no incident.
-    if ($existing === null && $resolved['beneficiary'] !== null && !isset($errors['purpose'])) {
+    // Same beneficiary again (not void): same incident, or same purpose when no incident. Checked for a new record, and
+    // for a Scheduled record whose beneficiary, incident or purpose was changed (the record itself is left out).
+    $self = $existing !== null ? (int) $existing['id'] : 0;
+    $check = $existing === null || ($existing['status'] === 'scheduled' && (
+        $values['beneficiary_type'] !== (string) $existing['beneficiary_type']
+        || ($resolved['beneficiary'] !== null && (int) $resolved['beneficiary']['id'] !== (int) ($values['beneficiary_type'] === 'household' ? $existing['household_id'] : $existing['resident_id']))
+        || (string) ($resolved['incident_id'] ?? '') !== (string) ($existing['incident_id'] ?? '')
+        || ($resolved['incident_id'] === null && $values['purpose'] !== (string) $existing['purpose'])));
+    if ($check && $resolved['beneficiary'] !== null && !isset($errors['purpose'])) {
         $column = $values['beneficiary_type'] === 'household' ? 'household_id' : 'resident_id';
         $match = $resolved['incident_id'] !== null ? 'incident_id = :match' : 'incident_id IS NULL AND purpose = :match';
-        $statement = $connection->prepare("SELECT reference_no, given_on FROM assistance_distributions WHERE $column = :beneficiary AND $match AND status <> 'void' ORDER BY given_on, id");
-        $statement->execute(['beneficiary' => $resolved['beneficiary']['id'], 'match' => $resolved['incident_id'] ?? $values['purpose']]);
+        $statement = $connection->prepare("SELECT reference_no, given_on, status, received_by FROM assistance_distributions WHERE $column = :beneficiary AND $match AND status <> 'void' AND id <> :self ORDER BY given_on, id");
+        $statement->execute(['beneficiary' => $resolved['beneficiary']['id'], 'match' => $resolved['incident_id'] ?? $values['purpose'], 'self' => $self]);
         $previous = $statement->fetchAll();
-        if ($previous !== [] && !$values['confirm_duplicate']) $errors['confirm_duplicate'] = $resolved['name'] . ' already has assistance ' . ($resolved['incident_id'] !== null ? 'for this incident' : 'for the same purpose') . ' (' . implode(', ', array_map(static fn (array $p): string => $p['reference_no'] . ' on ' . disaster_format_date($p['given_on']), $previous)) . '). Tick the box to record it again anyway.';
+        // A household whose current member already received it on their own (the same rule as "Households not yet
+        // served"): a warning to confirm, not a block, because a member's own assistance may be separate from the family's.
+        $members_served = [];
+        if ($previous === [] && $values['beneficiary_type'] === 'household') {
+            $statement = $connection->prepare("SELECT a.reference_no, a.given_on, a.status, a.received_by, m.first_name, m.middle_name, m.last_name, m.suffix FROM assistance_distributions a INNER JOIN resident_households rh ON rh.resident_id = a.resident_id AND rh.household_id = :household AND rh.is_primary = 1 AND rh.left_at IS NULL INNER JOIN residents m ON m.id = a.resident_id WHERE a.$match AND a.status <> 'void' AND a.id <> :self ORDER BY a.given_on, a.id");
+            $statement->execute(['household' => $resolved['beneficiary']['id'], 'match' => $resolved['incident_id'] ?? $values['purpose'], 'self' => $self]);
+            $members_served = $statement->fetchAll();
+        }
+        if ($members_served !== [] && !$values['confirm_duplicate']) $errors['confirm_duplicate'] = 'A member of ' . $resolved['name'] . ' already has assistance ' . ($resolved['incident_id'] !== null ? 'for this incident' : 'for the same purpose') . ' (' . implode(', ', array_map(static fn (array $p): string => residents_full_name($p) . ': ' . $p['reference_no'] . ' on ' . disaster_format_date($p['given_on']), $members_served)) . '). Tick the box to record it for the household too.';
+        // A household claims once per incident (or per purpose when there is no incident): no override. A resident may get
+        // more than one (for example their own and their household's), so for residents it stays a warning to confirm.
+        if ($previous !== [] && $values['beneficiary_type'] === 'household') $errors['beneficiary'] = 'Already Claimed: ' . $resolved['name'] . ' ' . assistance_claim_text($previous[0]) . ($resolved['incident_id'] !== null ? ' for this incident' : ' for the same purpose') . '. A household can claim only once.';
+        elseif ($previous !== [] && !$values['confirm_duplicate']) $errors['confirm_duplicate'] = $resolved['name'] . ' already has assistance ' . ($resolved['incident_id'] !== null ? 'for this incident' : 'for the same purpose') . ' (' . implode(', ', array_map(static fn (array $p): string => $p['reference_no'] . ' on ' . disaster_format_date($p['given_on']), $previous)) . '). Tick the box to record it again anyway.';
     }
     return ['values' => $values, 'errors' => $errors, 'resolved' => $resolved];
 }
@@ -550,13 +748,21 @@ function assistance_next_reference(PDO $connection): array
 
 // Inserts ONE record inside the caller's transaction (Given: stock deducted now; Scheduled: items planned only).
 // $beneficiary = ['type' => resident|household, 'id', 'name', 'groups' => [...]]. Returns ['id', 'reference', 'given'].
-function assistance_insert_record(PDO $connection, array $values, array $resolved, array $beneficiary, string $received, ?string $relationship): array
+function assistance_insert_record(PDO $connection, array $values, array $resolved, array $beneficiary, string $received, ?string $relationship, ?int $payout_id = null): array
 {
     $reference = assistance_next_reference($connection);
     $user = current_user()['id'];
     $household = $beneficiary['type'] === 'household';
-    $connection->prepare('INSERT INTO assistance_distributions (reference_no, ref_year, ref_seq, beneficiary_type, resident_id, household_id, priority_groups, incident_id, assistance_type, assistance_form, source, source_details, purpose, cash_amount, finance_transaction_id, status, received_by, receiver_relationship, document_no, given_on, remarks, created_by, updated_by) VALUES (:reference, :year, :seq, :type, :resident, :household, :groups, :incident, :category, :form, :source, :source_details, :purpose, :cash, :finance, :status, :received, :relationship, :document, :date, :remarks, :user, :user2)')
-        ->execute(['reference' => $reference['reference_no'], 'year' => $reference['ref_year'], 'seq' => $reference['ref_seq'], 'type' => $beneficiary['type'], 'resident' => $household ? null : $beneficiary['id'], 'household' => $household ? $beneficiary['id'] : null, 'groups' => implode(',', $beneficiary['groups']), 'incident' => $resolved['incident_id'], 'category' => $values['assistance_type'], 'form' => $values['assistance_form'], 'source' => $values['source'], 'source_details' => $values['source_details'] === '' ? null : $values['source_details'], 'purpose' => $values['purpose'], 'cash' => $values['assistance_form'] === 'cash' ? $resolved['cash'] : null, 'finance' => $resolved['finance_id'], 'status' => $values['record_as'], 'received' => $received, 'relationship' => $relationship, 'document' => $values['document_no'] === '' ? null : $values['document_no'], 'date' => $values['given_on'], 'remarks' => $values['remarks'] === '' ? null : $values['remarks'], 'user' => $user, 'user2' => $user]);
+    $params = ['reference' => $reference['reference_no'], 'year' => $reference['ref_year'], 'seq' => $reference['ref_seq'], 'type' => $beneficiary['type'], 'resident' => $household ? null : $beneficiary['id'], 'household' => $household ? $beneficiary['id'] : null, 'groups' => implode(',', $beneficiary['groups']), 'incident' => $resolved['incident_id'], 'category' => $values['assistance_type'], 'form' => $values['assistance_form'], 'source' => $values['source'], 'source_details' => $values['source_details'] === '' ? null : $values['source_details'], 'purpose' => $values['purpose'], 'cash' => $values['assistance_form'] === 'cash' ? $resolved['cash'] : null, 'finance' => $resolved['finance_id'], 'status' => $values['record_as'], 'received' => $received, 'relationship' => $relationship, 'document' => $values['document_no'] === '' ? null : $values['document_no'], 'date' => $values['given_on'], 'remarks' => $values['remarks'] === '' ? null : $values['remarks'], 'user' => $user, 'user2' => $user];
+    if (assistance_payouts_ready($connection)) {
+        // Released by: the user recording it as Given now (a Scheduled record gets it when marked as Given).
+        $given = $values['record_as'] === 'given';
+        $connection->prepare('INSERT INTO assistance_distributions (reference_no, ref_year, ref_seq, beneficiary_type, resident_id, household_id, priority_groups, incident_id, payout_id, assistance_type, assistance_form, source, source_details, purpose, cash_amount, finance_transaction_id, status, received_by, receiver_relationship, given_by, given_at, document_no, given_on, remarks, created_by, updated_by) VALUES (:reference, :year, :seq, :type, :resident, :household, :groups, :incident, :payout, :category, :form, :source, :source_details, :purpose, :cash, :finance, :status, :received, :relationship, :given_by, ' . ($given ? 'NOW()' : 'NULL') . ', :document, :date, :remarks, :user, :user2)')
+            ->execute($params + ['payout' => $payout_id, 'given_by' => $given ? $user : null]);
+    } else {
+        $connection->prepare('INSERT INTO assistance_distributions (reference_no, ref_year, ref_seq, beneficiary_type, resident_id, household_id, priority_groups, incident_id, assistance_type, assistance_form, source, source_details, purpose, cash_amount, finance_transaction_id, status, received_by, receiver_relationship, document_no, given_on, remarks, created_by, updated_by) VALUES (:reference, :year, :seq, :type, :resident, :household, :groups, :incident, :category, :form, :source, :source_details, :purpose, :cash, :finance, :status, :received, :relationship, :document, :date, :remarks, :user, :user2)')
+            ->execute($params);
+    }
     $id = (int) $connection->lastInsertId();
     $given = $values['assistance_form'] === 'cash' ? [assistance_peso($resolved['cash']) . ' cash'] : [];
     if ($values['assistance_form'] === 'in_kind') {
@@ -597,13 +803,13 @@ function assistance_transaction(PDO $connection, callable $work, array $values):
     }
 }
 
-// Creates a record for one resident or household, or — when PWD / Solo Parent is chosen — one record for EVERY active
-// resident recorded as PWD / Solo Parent (in the chosen Purok or all Puroks). Returns ['id', 'message'],
-// ['redirect', 'message'] (group) or ['errors', 'values'].
+// Creates a record for one resident or household, or — when a payout group is chosen (All residents, All households,
+// PWD, Solo Parent, Senior Citizens) — one Scheduled record for EVERY resident or household in it (in the chosen Purok
+// or all Puroks). Returns ['id', 'message'], ['redirect', 'message'] (group) or ['errors', 'values'].
 function assistance_create(PDO $connection, array $input): array
 {
     $choice = assistance_input($input)['beneficiary_choice'];
-    if (in_array($choice, ['all', 'pwd', 'solo_parent'], true)) return assistance_create_group($connection, $input, $choice);
+    if (array_key_exists($choice, assistance_payout_groups())) return assistance_create_group($connection, $input, $choice);
     $checked = assistance_validate($connection, $input);
     if ($checked['errors'] !== []) return ['errors' => $checked['errors'], 'values' => $checked['values']];
     $values = $checked['values'];
@@ -616,18 +822,43 @@ function assistance_create(PDO $connection, array $input): array
     }, $values);
 }
 
-// Active residents in a group (all = every active resident; PWD / Solo Parent from the profile), in one Purok or all, A–Z.
+// Recipients of a payout group, in one Purok or all: active residents (all; PWD / Solo Parent from the profile; Senior
+// Citizens 60+ from the birth date; an added sector such as 4P's from its members), A–Z — or, for All households, the open households with current active members.
 function assistance_group_recipients(PDO $connection, string $group, string $purok): array
 {
-    $flag = ['pwd' => ' AND is_pwd = 1', 'solo_parent' => ' AND is_solo_parent = 1'][$group] ?? '';
-    $statement = $connection->prepare("SELECT id, first_name, middle_name, last_name, suffix, purok, is_pwd, is_solo_parent FROM residents WHERE status = 'active'$flag" . ($purok === 'all' ? '' : ' AND purok = :purok') . ' ORDER BY last_name, first_name, id');
-    $statement->execute($purok === 'all' ? [] : ['purok' => $purok]);
+    if ($group === 'households') return assistance_household_recipients($connection, $purok);
+    $params = $purok === 'all' ? [] : ['purok' => $purok];
+    $sector = assistance_sector_id($group);
+    $flag = $sector !== null
+        ? ' AND EXISTS (SELECT 1 FROM resident_sector_members sm WHERE sm.resident_id = residents.id AND sm.sector_id = :sector)'
+        : (['pwd' => ' AND is_pwd = 1', 'solo_parent' => ' AND is_solo_parent = 1', 'senior' => ' AND birth_date IS NOT NULL AND birth_date <= :senior'][$group] ?? '');
+    if ($group === 'senior') $params['senior'] = assistance_senior_cutoff();
+    if ($sector !== null) $params['sector'] = $sector;
+    $statement = $connection->prepare("SELECT id, first_name, middle_name, last_name, suffix, birth_date, purok, is_pwd, is_solo_parent FROM residents WHERE status = 'active'$flag" . ($purok === 'all' ? '' : ' AND purok = :purok') . ' ORDER BY last_name, first_name, id');
+    $statement->execute($params);
     return $statement->fetchAll();
 }
 
-// All residents / PWD / Solo Parent: the same assistance for everyone in the group — one SCHEDULED record each (a payout
-// list). Nothing is deducted and nobody is recorded as having received it yet: each person is marked as Given on the
-// Claim List when they (or a representative) actually claim it, and only then are the items deducted from stock.
+// Open households with current active members (the same rule as choosing one household), by Purok and number.
+function assistance_household_recipients(PDO $connection, string $purok): array
+{
+    $open = residents_household_lifecycle_ready($connection) ? ' AND h.closed_at IS NULL' : '';
+    $statement = $connection->prepare(assistance_household_columns($connection) . " FROM households h LEFT JOIN residents hr ON hr.id = h.household_head_resident_id WHERE EXISTS (SELECT 1 FROM resident_households rx INNER JOIN residents mx ON mx.id = rx.resident_id WHERE rx.household_id = h.id AND rx.left_at IS NULL AND mx.status = 'active')$open" . ($purok === 'all' ? '' : ' AND h.purok = :purok') . ' ORDER BY h.purok, h.household_no, h.id');
+    $statement->execute(['senior' => assistance_senior_cutoff()] + ($purok === 'all' ? [] : ['purok' => $purok]));
+    return $statement->fetchAll();
+}
+
+// Word used in messages for a payout group ("all 12 PWD in Purok 1").
+function assistance_group_noun(string $group): string
+{
+    return ['all' => 'residents', 'households' => 'households', 'senior' => 'Senior Citizens'][$group] ?? assistance_priority_groups()[$group] ?? assistance_sector_groups()[$group] ?? 'residents';
+}
+
+// A payout group: the same assistance for everyone in it — one SCHEDULED record each (a payout list). Nothing is deducted
+// and nobody is recorded as having received it yet: each one is marked as Given on the Claim List when they (or a
+// representative) claim it, and only then are the items deducted from stock. After the payouts migration the records
+// are kept together as one payout (PAY-…), with its progress, Distribution Sheet, proof files and Close Payout.
+// All households: a household claims once per incident (or purpose), so households that already have it are left out.
 function assistance_create_group(PDO $connection, array $input, string $group): array
 {
     $input['record_as'] = 'scheduled';
@@ -635,46 +866,252 @@ function assistance_create_group(PDO $connection, array $input, string $group): 
     $values = $checked['values'];
     $resolved = $checked['resolved'];
     $errors = $checked['errors'];
-    $label = assistance_priority_groups()[$group] ?? 'residents';
+    $households = $group === 'households';
+    $label = assistance_group_noun($group);
     $purok = $values['group_purok'];
     if ($purok !== 'all' && !in_array($purok, disaster_vulnerable_puroks($connection), true)) $errors['beneficiary'] = 'Select a Purok, or All Puroks.';
     $recipients = isset($errors['beneficiary']) ? [] : assistance_group_recipients($connection, $group, $purok);
     $place = $purok === 'all' ? 'the barangay' : residents_purok_label($purok);
-    if (!isset($errors['beneficiary']) && $recipients === []) $errors['beneficiary'] = $group === 'all' ? 'There are no active residents in ' . $place . '.' : 'No active residents are recorded as ' . $label . ' in ' . $place . '. Tick ' . $label . ' under Sector on the resident profiles first.';
-    $count = count($recipients);
-    if ($count > 0 && !isset($errors['items']) && $values['assistance_form'] === 'in_kind' && $values['record_as'] === 'given') {
-        $known = array_column(assistance_plannable_items($connection), null, 'id');
-        foreach ($resolved['wanted'] as $item_id => $quantity) {
-            if (isset($known[$item_id]) && $quantity * $count > (int) $known[$item_id]['quantity']) { $errors['items'] = number_format($quantity * $count) . ' ' . $known[$item_id]['unit'] . ' of ' . $known[$item_id]['name'] . ' are needed for ' . $count . ' ' . $label . ', but only ' . number_format((int) $known[$item_id]['quantity']) . ' are on hand.'; break; }
-        }
+    if (!isset($errors['beneficiary']) && $recipients === []) $errors['beneficiary'] = match ($group) {
+        'all' => 'There are no active residents in ' . $place . '.',
+        'households' => 'There are no open households with active members in ' . $place . '.',
+        'senior' => 'No active residents aged ' . ASSISTANCE_SENIOR_AGE . ' or above are recorded in ' . $place . '. Check the birth dates on the resident profiles.',
+        default => 'No active residents are recorded as ' . $label . ' in ' . $place . '. Tick ' . $label . ' under Sector on the resident profiles first.',
+    };
+    $match = $resolved['incident_id'] !== null ? 'incident_id = :match' : 'incident_id IS NULL AND purpose = :match';
+    $for = $resolved['incident_id'] !== null ? 'for this incident' : 'for the same purpose';
+    $left_out = 0;
+    if ($households && $recipients !== [] && !isset($errors['purpose'])) {
+        $statement = $connection->prepare("SELECT DISTINCT household_id FROM assistance_distributions WHERE household_id IS NOT NULL AND $match AND status <> 'void'");
+        $statement->execute(['match' => $resolved['incident_id'] ?? $values['purpose']]);
+        $claimed = array_map('intval', $statement->fetchAll(PDO::FETCH_COLUMN));
+        $before = count($recipients);
+        $recipients = array_values(array_filter($recipients, static fn (array $h): bool => !in_array((int) $h['id'], $claimed, true)));
+        $left_out = $before - count($recipients);
+        if ($recipients === []) $errors['beneficiary'] = 'Every household in ' . $place . ' already has assistance ' . $for . '. A household can claim only once.';
     }
+    $count = count($recipients);
+    // All residents includes children: shown and confirmed before the payout list is made.
+    $minors = $group === 'all' ? count(array_filter($recipients, static fn (array $r): bool => ($age = residents_age($r['birth_date'])) !== null && $age < 18)) : 0;
+    if ($minors > 0 && !$values['confirm_minors']) $errors['confirm_minors'] = $minors . ' of the ' . $count . ' residents in ' . $place . ' are below 18 years old (children). Tick the box to include them, or choose All households or a priority group instead.';
     $total_cash = $resolved['cash'] !== null ? number_format(assistance_cents($resolved['cash']) * $count / 100, 2, '.', '') : null;
     if ($count > 0 && $resolved['finance_id'] !== null && !isset($errors['finance_transaction_id']) && ($error = assistance_finance_error($connection, $resolved['finance_id'], (string) $total_cash, null)) !== null) $errors['finance_transaction_id'] = 'The total for ' . $count . ' ' . $label . ' is ' . assistance_peso($total_cash) . '. ' . $error;
     if ($count > 0 && !isset($errors['purpose'])) {
         $ids = implode(',', array_map(static fn (array $r): int => (int) $r['id'], $recipients));
-        $match = $resolved['incident_id'] !== null ? 'incident_id = :match' : 'incident_id IS NULL AND purpose = :match';
-        $statement = $connection->prepare("SELECT DISTINCT resident_id FROM assistance_distributions WHERE resident_id IN ($ids) AND $match AND status <> 'void'");
-        $statement->execute(['match' => $resolved['incident_id'] ?? $values['purpose']]);
-        $already = count($statement->fetchAll(PDO::FETCH_COLUMN));
-        if ($already > 0 && !$values['confirm_duplicate']) $errors['confirm_duplicate'] = $already . ' of the ' . $count . ' ' . $label . ' already have assistance ' . ($resolved['incident_id'] !== null ? 'for this incident' : 'for the same purpose') . '. Tick the box to give it to all ' . $count . ' again anyway.';
+        if ($households) {
+            // A current member already received it on their own (the same rule as for one household): confirm first.
+            $statement = $connection->prepare("SELECT DISTINCT rh.household_id FROM assistance_distributions a INNER JOIN resident_households rh ON rh.resident_id = a.resident_id AND rh.is_primary = 1 AND rh.left_at IS NULL WHERE rh.household_id IN ($ids) AND a.$match AND a.status <> 'void'");
+            $statement->execute(['match' => $resolved['incident_id'] ?? $values['purpose']]);
+            $already = count($statement->fetchAll(PDO::FETCH_COLUMN));
+            if ($already > 0 && !$values['confirm_duplicate']) $errors['confirm_duplicate'] = $already . ' of the ' . $count . ' households have a member who already received assistance ' . $for . ' on their own. Tick the box to include these households too.';
+        } else {
+            $statement = $connection->prepare("SELECT DISTINCT resident_id FROM assistance_distributions WHERE resident_id IN ($ids) AND $match AND status <> 'void'");
+            $statement->execute(['match' => $resolved['incident_id'] ?? $values['purpose']]);
+            $already = count($statement->fetchAll(PDO::FETCH_COLUMN));
+            if ($already > 0 && !$values['confirm_duplicate']) $errors['confirm_duplicate'] = $already . ' of the ' . $count . ' ' . $label . ' already have assistance ' . $for . '. Tick the box to give it to all ' . $count . ' again anyway.';
+        }
     }
     if ($errors !== []) return ['errors' => $errors, 'values' => $values];
 
-    return assistance_transaction($connection, static function () use ($connection, $values, $resolved, $recipients, $label, $count, $total_cash, $place): array {
+    return assistance_transaction($connection, static function () use ($connection, $values, $resolved, $recipients, $label, $count, $total_cash, $place, $group, $purok, $households, $left_out): array {
         if ($resolved['finance_id'] !== null && ($error = assistance_finance_error($connection, $resolved['finance_id'], (string) $total_cash, null, true)) !== null) throw new DomainException('finance_transaction_id|' . $error);
+        $payout = assistance_payouts_ready($connection) ? assistance_insert_payout($connection, $values, $resolved, $group, $purok, $count) : null;
         $references = [];
-        foreach ($recipients as $resident) {
-            $name = residents_full_name($resident);
+        foreach ($recipients as $recipient) {
+            $name = $households ? assistance_household_label($recipient) : residents_full_name($recipient);
+            $beneficiary = ['type' => $households ? 'household' : 'resident', 'id' => (int) $recipient['id'], 'name' => $name, 'groups' => assistance_beneficiary_groups($households ? 'household' : 'resident', $recipient), 'group_label' => $label];
             try {
-                $record = assistance_insert_record($connection, $values, $resolved, ['type' => 'resident', 'id' => (int) $resident['id'], 'name' => $name, 'groups' => assistance_beneficiary_groups('resident', $resident), 'group_label' => $label], '', null);
+                $record = assistance_insert_record($connection, $values, $resolved, $beneficiary, '', null, $payout['id'] ?? null);
             } catch (DomainException $exception) {
                 throw new DomainException('items|' . explode('|', $exception->getMessage(), 2)[1] . ' (while giving to ' . $name . '; nothing was recorded)');
             }
             $references[] = $record['reference'];
         }
         $each = $values['assistance_form'] === 'cash' ? assistance_peso($resolved['cash']) . ' each (' . assistance_peso($total_cash) . ' total)' : 'the same items each';
-        return ['redirect' => 'assistance_claims.php?q=' . rawurlencode(mb_substr($values['purpose'], 0, 100)), 'message' => 'Scheduled for all ' . $count . ' ' . $label . ' in ' . $place . ': ' . $each . '. References ' . $references[0] . ($count > 1 ? ' to ' . end($references) : '') . '. Mark each person as Given here when they claim it' . ($values['assistance_form'] === 'in_kind' ? '; the items are deducted from stock then.' : '.')];
+        $message = ($payout !== null ? $payout['payout_no'] . ': s' : 'S') . 'cheduled for all ' . $count . ' ' . $label . ' in ' . $place . ': ' . $each . '. References ' . $references[0] . ($count > 1 ? ' to ' . end($references) : '') . '.'
+            . ($left_out > 0 ? ' ' . $left_out . ' household' . ($left_out === 1 ? '' : 's') . ' that already had it ' . ($resolved['incident_id'] !== null ? 'for this incident' : 'for this purpose') . ' were left out.' : '')
+            . ' Mark each one as Given on the Claim List when they claim it' . ($values['assistance_form'] === 'in_kind' ? '; the items are deducted from stock then.' : '.');
+        return ['redirect' => $payout !== null ? 'assistance_payout.php?id=' . $payout['id'] : 'assistance_claims.php?q=' . rawurlencode(mb_substr($values['purpose'], 0, 100)), 'message' => $message];
     }, $values);
+}
+
+// ── Payouts ─────────────────────────────────────────────────────────────────────
+
+function assistance_next_payout_no(PDO $connection): array
+{
+    $year = (int) date('Y');
+    $statement = $connection->prepare('SELECT COALESCE(MAX(ref_seq), 0) FROM assistance_payouts WHERE ref_year = :year FOR UPDATE');
+    $statement->execute(['year' => $year]);
+    $seq = (int) $statement->fetchColumn() + 1;
+    return ['payout_no' => sprintf('PAY-%d-%04d', $year, $seq), 'ref_year' => $year, 'ref_seq' => $seq];
+}
+
+// Inserts the payout (inside the caller's transaction). Returns ['id', 'payout_no'].
+function assistance_insert_payout(PDO $connection, array $values, array $resolved, string $group, string $purok, int $count): array
+{
+    $number = assistance_next_payout_no($connection);
+    $sector = assistance_sector_id($group);
+    $connection->prepare('INSERT INTO assistance_payouts (payout_no, ref_year, ref_seq, title, recipient_group, sector_id, purok, incident_id, assistance_type, assistance_form, cash_amount, source, scheduled_on, created_by) VALUES (:no, :year, :seq, :title, :grp, :sector, :purok, :incident, :category, :form, :cash, :source, :date, :user)')
+        ->execute(['no' => $number['payout_no'], 'year' => $number['ref_year'], 'seq' => $number['ref_seq'], 'title' => $values['purpose'], 'grp' => $sector !== null ? 'sector' : $group, 'sector' => $sector, 'purok' => $purok === 'all' ? null : $purok, 'incident' => $resolved['incident_id'], 'category' => $values['assistance_type'], 'form' => $values['assistance_form'], 'cash' => $values['assistance_form'] === 'cash' ? $resolved['cash'] : null, 'source' => $values['source'], 'date' => $values['given_on'], 'user' => current_user()['id']]);
+    $id = (int) $connection->lastInsertId();
+    residents_audit($connection, 'assistance_payout', $id, 'assistance_payout_created', ['payout' => $number['payout_no'], 'title' => $values['purpose'], 'group' => assistance_payout_groups()[$group] ?? $group, 'purok' => $purok === 'all' ? 'All Puroks' : residents_purok_label($purok), 'recipients' => $count]);
+    return ['id' => $id, 'payout_no' => $number['payout_no']];
+}
+
+function assistance_payout_select(): string
+{
+    return 'SELECT p.*, d.reference_no AS incident_reference, d.title AS incident_title, cu.name AS created_by_name, xu.name AS closed_by_name FROM assistance_payouts p LEFT JOIN drr_records d ON d.id = p.incident_id LEFT JOIN users cu ON cu.id = p.created_by LEFT JOIN users xu ON xu.id = p.closed_by';
+}
+
+function assistance_payout_find(PDO $connection, int $id, bool $lock = false): ?array
+{
+    $statement = $connection->prepare(assistance_payout_select() . ' WHERE p.id = :id LIMIT 1' . ($lock ? ' FOR UPDATE' : ''));
+    $statement->execute(['id' => $id]);
+    return $statement->fetch() ?: null;
+}
+
+// The Treasurer never sees a payout for Medical or Medicine Assistance.
+function assistance_payout_visible(array $payout): bool
+{
+    return !assistance_hide_health() || !in_array((string) $payout['assistance_type'], assistance_health_categories(), true);
+}
+
+function assistance_payout_hidden_sql(string $alias = 'p'): string
+{
+    return assistance_hide_health() ? " AND $alias.assistance_type NOT IN ('medical', 'medicine')" : '';
+}
+
+// Progress of payouts: records, given, waiting (scheduled), unclaimed (void) and cash, keyed by payout id.
+function assistance_payout_progress(PDO $connection, array $payout_ids): array
+{
+    $payout_ids = array_values(array_unique(array_map('intval', $payout_ids)));
+    if ($payout_ids === []) return [];
+    $ids = implode(',', $payout_ids);
+    $rows = $connection->query("SELECT payout_id, COUNT(*) AS records, SUM(status = 'given') AS given, SUM(status = 'scheduled') AS waiting, SUM(status = 'void') AS void, COALESCE(SUM(IF(status = 'given', cash_amount, 0)), 0) AS cash_given, COALESCE(SUM(IF(status <> 'void', cash_amount, 0)), 0) AS cash_planned FROM assistance_distributions WHERE payout_id IN ($ids) GROUP BY payout_id")->fetchAll();
+    $progress = [];
+    foreach ($rows as $row) $progress[(int) $row['payout_id']] = $row;
+    return $progress;
+}
+
+function assistance_payout_status_badge(string $status): string
+{
+    return '<span class="resident-status resident-status-' . ($status === 'open' ? 'pending' : 'inactive') . '">' . e(assistance_payout_statuses()[$status] ?? ucfirst($status)) . '</span>';
+}
+
+// "12 of 20 claimed" with a bar (void / not claimed records are not counted).
+function assistance_payout_meter(int $given, int $recipients): string
+{
+    $percent = $recipients > 0 ? (int) floor($given * 100 / $recipients) : 0;
+    return '<span class="ast-meter" role="img" aria-label="' . e($given . ' of ' . $recipients . ' claimed') . '"><span class="ast-meter-bar"><span style="width: ' . $percent . '%"></span></span><span class="ast-meter-text">' . e(number_format($given) . ' of ' . number_format($recipients) . ' claimed') . '</span></span>';
+}
+
+// Close Payout: every record not claimed yet (Scheduled) becomes Void with the reason; nothing was deducted for them,
+// so no stock moves. The payout and its records are kept. Throws RuntimeException.
+function assistance_close_payout(PDO $connection, int $id, string $reason): string
+{
+    $reason = residents_collapse($reason);
+    if (mb_strlen($reason) < 5 || mb_strlen($reason) > 200) throw new RuntimeException('Give the reason for closing the payout (5 to 200 characters), e.g. Payout period ended.');
+    $connection->beginTransaction();
+    try {
+        $payout = assistance_payout_find($connection, $id, true);
+        if ($payout === null) throw new RuntimeException('The payout no longer exists.');
+        if ($payout['status'] === 'closed') throw new RuntimeException($payout['payout_no'] . ' is already closed.');
+        $statement = $connection->prepare("SELECT id, reference_no FROM assistance_distributions WHERE payout_id = :id AND status = 'scheduled' ORDER BY id FOR UPDATE");
+        $statement->execute(['id' => $id]);
+        $waiting = $statement->fetchAll();
+        $user = current_user()['id'];
+        $void = $connection->prepare("UPDATE assistance_distributions SET status = 'void', archived_at = NOW(), archived_by = :user, archive_reason = :reason, updated_by = :user2 WHERE id = :id AND status = 'scheduled'");
+        $record_reason = mb_substr('Not claimed (' . $payout['payout_no'] . ' closed): ' . $reason, 0, 255);
+        foreach ($waiting as $row) {
+            $void->execute(['user' => $user, 'user2' => $user, 'reason' => $record_reason, 'id' => $row['id']]);
+            residents_audit($connection, 'assistance', (int) $row['id'], 'assistance_voided', ['reference' => $row['reference_no'], 'status_from' => 'scheduled', 'reason' => $record_reason, 'items_returned' => 0]);
+        }
+        $connection->prepare("UPDATE assistance_payouts SET status = 'closed', closed_at = NOW(), closed_by = :user, close_reason = :reason WHERE id = :id")->execute(['user' => $user, 'reason' => $reason, 'id' => $id]);
+        residents_audit($connection, 'assistance_payout', $id, 'assistance_payout_closed', ['payout' => $payout['payout_no'], 'reason' => $reason, 'unclaimed_voided' => count($waiting)]);
+        $connection->commit();
+        return $payout['payout_no'] . ' is now closed.' . (count($waiting) > 0 ? ' ' . count($waiting) . ' record' . (count($waiting) === 1 ? ' that was' : 's that were') . ' not claimed ' . (count($waiting) === 1 ? 'is' : 'are') . ' now Void (kept on record).' : ' Everyone had claimed it.');
+    } catch (Throwable $exception) {
+        if ($connection->inTransaction()) $connection->rollBack();
+        throw $exception;
+    }
+}
+
+// ── Proof files (storage/assistance, served by assistance_file.php) ─────────────
+
+function assistance_file_root(): string
+{
+    return dirname(__DIR__) . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'assistance';
+}
+
+function assistance_file_types(): array
+{
+    return ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp', 'application/pdf' => 'pdf'];
+}
+
+// Validates an uploaded photo or PDF scan (size and real type checked on the server) and stores it under a random name.
+function assistance_store_file(array $file): array
+{
+    $error = (int) ($file['error'] ?? UPLOAD_ERR_NO_FILE);
+    if ($error === UPLOAD_ERR_NO_FILE) throw new RuntimeException('Choose the photo or scan to upload.');
+    if ($error === UPLOAD_ERR_INI_SIZE || $error === UPLOAD_ERR_FORM_SIZE) throw new RuntimeException('The file is larger than 10 MB.');
+    if ($error !== UPLOAD_ERR_OK || !is_uploaded_file((string) $file['tmp_name'])) throw new RuntimeException('The file could not be uploaded. Please try again.');
+    $path = (string) $file['tmp_name'];
+    $size = (int) filesize($path);
+    if ($size < 1 || $size > ASSISTANCE_FILE_MAX_BYTES) throw new RuntimeException('The file is larger than 10 MB.');
+    $mime = (string) (new finfo(FILEINFO_MIME_TYPE))->file($path);
+    $extension = assistance_file_types()[$mime] ?? null;
+    if ($extension === null) throw new RuntimeException('Upload a JPG, PNG or WebP photo, or a PDF scan.');
+    if ($extension === 'pdf' ? (string) file_get_contents($path, false, null, 0, 5) !== '%PDF-' : @getimagesize($path) === false) throw new RuntimeException('The file could not be read. Upload a clear photo or PDF scan.');
+    $directory = assistance_file_root();
+    if (!is_dir($directory) && !mkdir($directory, 0750, true) && !is_dir($directory)) throw new RuntimeException('The upload folder could not be prepared.');
+    $name = bin2hex(random_bytes(16)) . '.' . $extension;
+    if (!move_uploaded_file($path, $directory . DIRECTORY_SEPARATOR . $name)) throw new RuntimeException('The file could not be stored. Please try again.');
+    $original = trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', '', basename(str_replace('\\', '/', (string) ($file['name'] ?? '')))));
+    return ['file' => $name, 'file_name' => mb_substr($original !== '' ? $original : $name, 0, 150), 'file_size' => $size];
+}
+
+function assistance_file_path(?string $stored_name): ?string
+{
+    if ($stored_name === null || !preg_match('/^[a-f0-9]{32}\.(jpg|png|webp|pdf)$/', $stored_name)) return null;
+    $path = assistance_file_root() . DIRECTORY_SEPARATOR . $stored_name;
+    return is_file($path) ? $path : null;
+}
+
+// Files (not archived) of a payout or of one record, newest first.
+function assistance_attachments(PDO $connection, string $parent, int $id): array
+{
+    $column = $parent === 'payout' ? 'payout_id' : 'distribution_id';
+    $statement = $connection->prepare("SELECT f.*, u.name AS uploaded_by_name FROM assistance_attachments f LEFT JOIN users u ON u.id = f.uploaded_by WHERE f.$column = :id AND f.archived_at IS NULL ORDER BY f.uploaded_at DESC, f.id DESC");
+    $statement->execute(['id' => $id]);
+    return $statement->fetchAll();
+}
+
+// Uploads a proof file to a payout or a record (the caller checks access). Returns the message.
+function assistance_attach_file(PDO $connection, string $parent, int $id, array $file, string $kind, string $description): string
+{
+    if (!array_key_exists($kind, assistance_attachment_kinds())) throw new RuntimeException('Choose what the file is.');
+    $description = residents_collapse($description);
+    if (mb_strlen($description) > 150) throw new RuntimeException('Keep the description to 150 characters.');
+    $label = $parent === 'payout' ? (assistance_payout_find($connection, $id)['payout_no'] ?? null) : (assistance_find($connection, $id)['reference_no'] ?? null);
+    if ($label === null) throw new RuntimeException('The record no longer exists.');
+    $stored = assistance_store_file($file);
+    $connection->prepare('INSERT INTO assistance_attachments (payout_id, distribution_id, kind, description, file, file_name, file_size, uploaded_by) VALUES (:payout, :record, :kind, :description, :file, :name, :size, :user)')
+        ->execute(['payout' => $parent === 'payout' ? $id : null, 'record' => $parent === 'payout' ? null : $id, 'kind' => $kind, 'description' => $description === '' ? null : $description, 'file' => $stored['file'], 'name' => $stored['file_name'], 'size' => $stored['file_size'], 'user' => current_user()['id']]);
+    residents_audit($connection, $parent === 'payout' ? 'assistance_payout' : 'assistance', $id, 'assistance_file_uploaded', ['reference' => $label, 'kind' => assistance_attachment_kinds()[$kind], 'file' => $stored['file_name']]);
+    return assistance_attachment_kinds()[$kind] . ' uploaded for ' . $label . '.';
+}
+
+// Archives a proof file (the file stays in storage and on record). Returns ['message', 'parent', 'parent_id'].
+function assistance_archive_file(PDO $connection, int $file_id): array
+{
+    $statement = $connection->prepare('SELECT f.*, p.payout_no, a.reference_no FROM assistance_attachments f LEFT JOIN assistance_payouts p ON p.id = f.payout_id LEFT JOIN assistance_distributions a ON a.id = f.distribution_id WHERE f.id = :id LIMIT 1');
+    $statement->execute(['id' => $file_id]);
+    $row = $statement->fetch();
+    if (!$row || $row['archived_at'] !== null) throw new RuntimeException('The file was already removed.');
+    $connection->prepare('UPDATE assistance_attachments SET archived_at = NOW(), archived_by = :user WHERE id = :id AND archived_at IS NULL')->execute(['user' => current_user()['id'], 'id' => $file_id]);
+    $payout = $row['payout_id'] !== null;
+    residents_audit($connection, $payout ? 'assistance_payout' : 'assistance', (int) ($payout ? $row['payout_id'] : $row['distribution_id']), 'assistance_file_archived', ['reference' => $payout ? $row['payout_no'] : $row['reference_no'], 'file' => $row['file_name']]);
+    return ['message' => $row['file_name'] . ' was removed from the list (kept in the archive).', 'parent' => $payout ? 'payout' : 'record', 'parent_id' => (int) ($payout ? $row['payout_id'] : $row['distribution_id'])];
 }
 
 function assistance_finance_reference(PDO $connection, ?int $finance_id): ?string
@@ -766,9 +1203,18 @@ function assistance_mark_given(PDO $connection, int $id, array $input): string
     $connection->beginTransaction();
     try {
         $entry = assistance_find($connection, $id, true);
-        if ($entry === null || $entry['status'] !== 'scheduled') throw new RuntimeException('Only a Scheduled record can be marked as Given.');
+        if ($entry === null || $entry['status'] !== 'scheduled' || !assistance_record_visible($connection, $entry)) throw new RuntimeException('Only a Scheduled record can be marked as Given.');
         $name = assistance_beneficiary_label($entry);
         $household = $entry['household_id'] !== null;
+        // The beneficiary must still be able to receive it (the same rule as a new record).
+        if ($household) {
+            $current = assistance_household($connection, (int) $entry['household_id']);
+            if ($current === null || $current['closed_at'] !== null) throw new RuntimeException($name . ' is closed, so it can no longer receive assistance. Void this record instead.');
+            if ((int) $current['members'] === 0) throw new RuntimeException($name . ' has no current active members. Void this record instead.');
+        } else {
+            $current = assistance_resident($connection, (int) $entry['resident_id']);
+            if ($current === null || $current['status'] !== 'active') throw new RuntimeException($name . ' is no longer an active resident' . ($current !== null ? ' (' . ucfirst((string) $current['status']) . ')' : '') . ', so it can no longer be given. Void this record instead.');
+        }
         if (($error = assistance_receiver_error($connection, $household ? 'household' : 'resident', (int) ($household ? $entry['household_id'] : $entry['resident_id']), residents_full_name($entry), $received, $relationship)) !== null) throw new RuntimeException($error);
         $given = [];
         if (assistance_form_of($entry) === 'in_kind') {
@@ -783,7 +1229,9 @@ function assistance_mark_given(PDO $connection, int $id, array $input): string
         } else {
             $given = [assistance_peso($entry['cash_amount']) . ' cash'];
         }
-        $connection->prepare("UPDATE assistance_distributions SET status = 'given', given_on = :date, received_by = :received, receiver_relationship = :relationship, updated_by = :user WHERE id = :id")->execute(['date' => $date_input, 'received' => $received, 'relationship' => $relationship === '' ? null : $relationship, 'user' => current_user()['id'], 'id' => $id]);
+        // Released by: the user who marks it as Given (after the payouts migration).
+        $released = assistance_payouts_ready($connection) ? ', given_by = :given_by, given_at = NOW()' : '';
+        $connection->prepare("UPDATE assistance_distributions SET status = 'given', given_on = :date, received_by = :received, receiver_relationship = :relationship$released, updated_by = :user WHERE id = :id")->execute(['date' => $date_input, 'received' => $received, 'relationship' => $relationship === '' ? null : $relationship, 'user' => current_user()['id'], 'id' => $id] + ($released !== '' ? ['given_by' => current_user()['id']] : []));
         residents_audit($connection, 'assistance', $id, 'assistance_marked_given', ['reference' => $entry['reference_no'], 'name' => $name, 'given' => implode(', ', $given)]);
         $connection->commit();
         return $entry['reference_no'] . ' is now Given: ' . implode(', ', $given) . ' to ' . $name . '.' . (assistance_form_of($entry) === 'in_kind' ? ' Inventory stock was updated.' : '');
@@ -828,11 +1276,12 @@ function assistance_list_state(array $input): array
         'from' => disaster_valid_date((string) ($input['from'] ?? '')) ? (string) $input['from'] : '',
         'to' => disaster_valid_date((string) ($input['to'] ?? '')) ? (string) $input['to'] : '',
         'status' => (string) ($input['status'] ?? ''),
+        'dv' => (string) ($input['dv'] ?? '') === 'missing' ? 'missing' : '',   // cash from the Barangay Fund with no DV linked
         'page' => max(1, (int) ($input['page'] ?? 1)),
     ];
     if (!array_key_exists($state['form'], assistance_forms())) $state['form'] = '';
     if (!array_key_exists($state['group'], assistance_priority_groups() + ['general' => ''])) $state['group'] = '';
-    if (!array_key_exists($state['category'], assistance_categories())) $state['category'] = '';
+    if (!array_key_exists($state['category'], assistance_visible_categories())) $state['category'] = '';
     if (!array_key_exists($state['source'], assistance_sources())) $state['source'] = '';
     if ($state['incident'] !== 'none' && !ctype_digit($state['incident'])) $state['incident'] = '';
     if (!array_key_exists($state['status'], assistance_statuses())) $state['status'] = '';
@@ -860,7 +1309,14 @@ function assistance_list_where(array $state, ?string $status = null): array
     elseif ($state['incident'] !== '') { $where[] = 'a.incident_id = :incident'; $params['incident'] = (int) $state['incident']; }
     if ($state['from'] !== '') { $where[] = 'a.given_on >= :from'; $params['from'] = $state['from']; }
     if ($state['to'] !== '') { $where[] = 'a.given_on <= :to'; $params['to'] = $state['to']; }
-    return [implode(' AND ', $where), $params];
+    if (($state['dv'] ?? '') === 'missing') $where[] = assistance_missing_dv_sql('a');
+    return [implode(' AND ', $where) . assistance_hidden_sql('a'), $params];
+}
+
+// Given cash from the Barangay Fund with no disbursement (DV) linked (the reminder on the list).
+function assistance_missing_dv_count(PDO $connection): int
+{
+    return (int) $connection->query("SELECT COUNT(*) FROM assistance_distributions a WHERE a.status = 'given' AND " . assistance_missing_dv_sql('a') . assistance_hidden_sql('a'))->fetchColumn();
 }
 
 // Cards: records, beneficiaries, cash and item quantity. They follow the filters; with Status "All" they count Given
@@ -887,11 +1343,22 @@ function assistance_unserved(PDO $connection, int $incident_id): array
     return $statement->fetchAll();
 }
 
+// Every open household with active members that has no assistance (not void) for the incident yet, neither as a
+// household nor through one of its current members: the "no one left out" list. Ordered by Purok and number.
+function assistance_households_unserved(PDO $connection, int $incident_id, int $limit = 300): array
+{
+    $open = residents_household_lifecycle_ready($connection) ? ' AND h.closed_at IS NULL' : '';
+    $members = "FROM resident_households rh INNER JOIN residents m ON m.id = rh.resident_id WHERE rh.household_id = h.id AND rh.is_primary = 1 AND rh.left_at IS NULL AND m.status = 'active'";
+    $statement = $connection->prepare("SELECT h.id, h.household_no, h.purok, hr.first_name, hr.middle_name, hr.last_name, hr.suffix, (SELECT COUNT(*) $members) AS members FROM households h LEFT JOIN residents hr ON hr.id = h.household_head_resident_id WHERE EXISTS (SELECT 1 $members)$open AND NOT EXISTS (SELECT 1 FROM assistance_distributions a WHERE a.incident_id = :incident AND a.status <> 'void' AND (a.household_id = h.id OR a.resident_id IN (SELECT rh2.resident_id FROM resident_households rh2 WHERE rh2.household_id = h.id AND rh2.is_primary = 1 AND rh2.left_at IS NULL))) ORDER BY h.purok, h.household_no LIMIT " . max(1, $limit));
+    $statement->execute(['incident' => $incident_id]);
+    return $statement->fetchAll();
+}
+
 // Editable header and signatories of the Acknowledgment printout (templates/assistance/print_settings.php).
 function assistance_print_settings(): array
 {
     $settings = require __DIR__ . '/../templates/assistance/print_settings.php';
-    $defaults = ['header_lines' => [], 'barangay_name' => '', 'office' => '', 'address' => '', 'logo' => '', 'title' => 'ACKNOWLEDGMENT RECEIPT', 'statement' => '', 'noted_by' => ['name' => '', 'position' => '']];
+    $defaults = ['header_lines' => [], 'barangay_name' => '', 'office' => '', 'address' => '', 'logo' => '', 'title' => 'ACKNOWLEDGMENT RECEIPT', 'statement' => '', 'noted_by' => ['name' => '', 'position' => ''], 'sheet_title' => 'DISTRIBUTION SHEET', 'sheet_statement' => 'We acknowledge that we received the assistance listed opposite our names.'];
     $settings = is_array($settings) ? array_merge($defaults, $settings) : $defaults;
     if ($settings['logo'] !== '' && !is_file(__DIR__ . '/../' . $settings['logo'])) $settings['logo'] = '';
     return $settings;

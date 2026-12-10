@@ -6,12 +6,18 @@ $connection = db();
 if (!assistance_ready($connection)) { flash('assistance_error', 'Relief & Assistance needs its database update first.'); redirect('assistance.php'); }
 $id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
 $entry = $id ? assistance_find($connection, $id) : null;
-if ($entry === null) { http_response_code(404); exit('Record not found.'); }
+if ($entry === null || !assistance_record_visible($connection, $entry)) { http_response_code(404); exit('Record not found.'); }
 $lines = assistance_items($connection, (int) $entry['id']);
 $history = assistance_history($connection, $entry);
 $name = assistance_beneficiary_label($entry);
 $form = assistance_form_of($entry);
 $can_manage = assistance_can_manage();
+$can_release = assistance_can_release();
+$payouts_ready = assistance_payouts_ready($connection);
+if ($payouts_ready) {
+    $attachments = assistance_attachments($connection, 'record', (int) $entry['id']);
+    $attach_parent = 'record'; $attach_id = (int) $entry['id']; $attach_return = 'assistance_view.php?id=' . $entry['id']; $attach_can_upload = $can_release && $entry['status'] !== 'void'; $attach_can_remove = $can_manage;
+}
 $finance_link = $entry['finance_transaction_id'] !== null && can_access_navigation('finance');
 $muted = static fn (string $text = 'None'): string => '<span class="activity-detail-muted">' . e($text) . '</span>';
 $page_title = 'Assistance ' . $entry['reference_no']; $active_page = 'assistance';
@@ -36,7 +42,7 @@ require __DIR__ . '/layout/header.php';
         </div>
     </div>
     <?php if ($entry['status'] === 'void'): ?><p class="dashboard-status warning" role="status">Void since <?= e(disaster_format_datetime($entry['archived_at'])) ?><?= $entry['archived_by_name'] ? ' by ' . e($entry['archived_by_name']) : '' ?>: <?= e((string) $entry['archive_reason']) ?>. The record is kept for history.</p><?php endif; ?>
-    <?php if ($entry['status'] === 'scheduled'): ?><p class="dashboard-status drr-note" role="status">Scheduled for <?= e(disaster_format_date($entry['given_on'])) ?>. Nothing has been deducted from Inventory yet.<?php if ($can_manage): ?> <a class="activity-detail-link" href="assistance_claims.php?q=<?= e(rawurlencode(mb_substr($entry['purpose'], 0, 100))) ?>">Open the Claim List</a><?php endif; ?></p><?php endif; ?>
+    <?php if ($entry['status'] === 'scheduled'): ?><p class="dashboard-status drr-note" role="status">Scheduled for <?= e(disaster_format_date($entry['given_on'])) ?>. Nothing has been deducted from Inventory yet.<?php if ($can_release): ?> <a class="activity-detail-link" href="<?= $entry['payout_id'] !== null ? 'assistance_claims.php?payout=' . e((string) $entry['payout_id']) : 'assistance_claims.php?q=' . e(rawurlencode(mb_substr($entry['purpose'], 0, 100))) ?>">Open the Claim List</a><?php endif; ?></p><?php endif; ?>
     <div class="resident-detail-grid">
         <section class="resident-detail-section">
             <h2>Assistance</h2>
@@ -48,8 +54,9 @@ require __DIR__ . '/layout/header.php';
                 <?php if ($form === 'cash'): ?><div><dt>Amount</dt><dd><?= $entry['cash_amount'] !== null ? e(assistance_peso($entry['cash_amount'])) : $muted('Not recorded') ?></dd></div><?php endif; ?>
                 <div><dt>Source</dt><dd><?= $entry['source'] ? e(assistance_sources()[$entry['source']] ?? '') : $muted('Not recorded') ?><?= $entry['source_details'] ? ' · ' . e($entry['source_details']) : '' ?></dd></div>
                 <div><dt>Purpose / reason</dt><dd><?= nl2br(e($entry['purpose'])) ?></dd></div>
+                <?php if ($entry['payout_id'] !== null): ?><div><dt>Payout</dt><dd><a class="activity-detail-link" href="assistance_payout.php?id=<?= e((string) $entry['payout_id']) ?>"><?= e((string) $entry['payout_no']) ?></a><?= $entry['payout_status'] === 'closed' ? ' (closed)' : '' ?></dd></div><?php endif; ?>
                 <div><dt>Related incident</dt><dd><?= $entry['incident_id'] !== null ? (can_access_navigation('disaster') ? '<a class="activity-detail-link" href="disaster_view.php?id=' . e((string) $entry['incident_id']) . '">' . e($entry['incident_reference'] . ' — ' . $entry['incident_title']) . '</a>' : e($entry['incident_reference'] . ' — ' . $entry['incident_title'])) : $muted('None (not disaster relief)') ?></dd></div>
-                <?php if ($form === 'cash'): ?><div><dt>Financial record</dt><dd><?php if ($entry['finance_transaction_id'] === null): ?><?= $muted('Not linked') ?><?php elseif ($finance_link): ?><a class="activity-detail-link" href="finance_view.php?id=<?= e((string) $entry['finance_transaction_id']) ?>"><?= e($entry['finance_reference']) ?></a><?php else: ?><?= e($entry['finance_reference']) ?><?php endif; ?></dd></div><?php endif; ?>
+                <?php if ($form === 'cash'): ?><div><dt>Financial record</dt><dd><?php if ($entry['finance_transaction_id'] === null): ?><?= $muted('Not linked') ?><?php elseif ($finance_link): ?><a class="activity-detail-link" href="finance_view.php?id=<?= e((string) $entry['finance_transaction_id']) ?>"><?= e($entry['finance_reference']) ?></a><?php else: ?><?= e($entry['finance_reference']) ?><?php endif; ?><?php if (assistance_missing_dv($entry)): ?><span class="drr-sub ast-no-dv">Cash from the Barangay Fund should have its disbursement (DV) in Financial Management. <?= $can_manage ? 'Link it with Edit.' : '' ?></span><?php endif; ?></dd></div><?php endif; ?>
             </dl>
             <?php if ($form === 'in_kind'): ?>
                 <h3 class="ast-subheading">Items</h3>
@@ -71,6 +78,7 @@ require __DIR__ . '/layout/header.php';
                 <div><dt>Received by</dt><dd><?= $entry['received_by'] !== '' ? e($entry['received_by']) : $muted('Not yet received') ?><?= $entry['receiver_relationship'] ? ' (' . e($entry['receiver_relationship']) . ')' : '' ?></dd></div>
                 <div><dt>Reference / document no.</dt><dd><?= $entry['document_no'] ? e($entry['document_no']) : $muted() ?></dd></div>
                 <div><dt>Remarks</dt><dd><?= $entry['remarks'] ? e($entry['remarks']) : $muted() ?></dd></div>
+                <?php if ($entry['status'] === 'given'): ?><div><dt>Released by</dt><dd><?= $entry['given_by_name'] ? e($entry['given_by_name']) . ($entry['given_at'] ? ' · ' . e(disaster_format_datetime($entry['given_at'])) : '') : $muted($payouts_ready ? 'Not recorded' : 'Recorded after the database update') ?></dd></div><?php endif; ?>
                 <div><dt>Recorded by</dt><dd><?= $entry['created_by_name'] ? e($entry['created_by_name']) : $muted('Unknown') ?></dd></div>
                 <div><dt>Date created</dt><dd><?= e(disaster_format_datetime($entry['created_at'])) ?></dd></div>
                 <div><dt>Last updated</dt><dd><?= e(disaster_format_datetime($entry['updated_at'])) ?><?= $entry['updated_by_name'] ? ' · ' . e($entry['updated_by_name']) : '' ?></dd></div>
@@ -84,7 +92,8 @@ require __DIR__ . '/layout/header.php';
                 </ul>
             <?php endif; ?>
         </section>
-        <?php if ($can_manage && $entry['status'] === 'scheduled'): ?>
+        <?php if ($payouts_ready) require __DIR__ . '/layout/assistance_attachments.php'; ?>
+        <?php if ($can_release && $entry['status'] === 'scheduled'): ?>
             <section class="resident-detail-section">
                 <h2>Mark as Given</h2>
                 <p class="drr-hint">Records that the assistance was received. <?= $form === 'in_kind' ? 'The items are deducted from Inventory stock now.' : '' ?></p>

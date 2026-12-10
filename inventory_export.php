@@ -2,7 +2,7 @@
 declare(strict_types=1);
 require_once __DIR__ . '/includes/inventory.php';
 require_once __DIR__ . '/includes/inventory_xlsx.php';
-inventory_require_manage();
+inventory_require_report();   // System Administrator; Treasurer without Medical items (inventory_list_where)
 $connection = db();
 if (!inventory_ready($connection)) { flash('inventory_error', 'Inventory needs its database tables first.'); redirect('inventory.php'); }
 

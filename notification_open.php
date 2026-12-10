@@ -22,6 +22,16 @@ if ($notification['entity_type'] === 'hearing_schedule') {
 }
 if ($notification['entity_type'] === 'finance_transaction') {
     $target = 'finance_view.php?id=' . $entity_id;   // finance_view.php re-checks the Treasurer / Punong Barangay role
+} elseif ($notification['entity_type'] === 'finance_budget') {
+    $target = 'finance_budget.php?year=' . $entity_id;   // the budget year; finance_budget.php re-checks the role
+} elseif ($notification['entity_type'] === 'finance_period') {
+    $target = 'finance_closing.php';   // Month Closing (id = YYYYMM of the month); the page re-checks the role
+} elseif ($notification['entity_type'] === 'finance_transfer') {
+    $target = 'finance_transfer_view.php?id=' . $entity_id;   // a Deposit or Withdrawal; the page re-checks the role
+} elseif ($notification['entity_type'] === 'inventory_count') {
+    $target = 'inventory_count.php?id=' . $entity_id;   // a Physical Count; the page re-checks the role
+} elseif ($notification['entity_type'] === 'finance_opening') {
+    $target = 'finance_opening.php';   // Beginning Balance; the page re-checks the role
 } elseif ($notification['entity_type'] === 'document_request') {
     $target = 'document_view.php?id=' . $entity_id;   // document_view.php allows staff and the request's own resident only
 } elseif ($notification['entity_type'] === 'document_fee_change') {

@@ -442,6 +442,92 @@ function report_disaster_count_rows(PDO $connection, array $f): int
     return (int) report_value($connection, "SELECT COUNT(*) FROM drr_records d WHERE $where", $params);
 }
 
+// ── Relief & Assistance ────────────────────────────────────────────────────────────────────────────────────
+
+// Records with the given status dated (given_on) in the period, with the report filters. The Treasurer's report never
+// includes Medical or Medicine Assistance (assistance_hidden_sql()).
+function report_assistance_where(array $f, string $status = 'given'): array
+{
+    require_once __DIR__ . '/assistance.php';
+    $where = ['a.status = :a_status', 'a.given_on BETWEEN :a_from AND :a_to'];
+    $params = ['a_status' => $status, 'a_from' => $f['from'], 'a_to' => $f['to']];
+    if (($f['category'] ?? '') !== '') { $where[] = 'a.assistance_type = :a_category'; $params['a_category'] = $f['category']; }
+    if (($f['form'] ?? '') !== '') { $where[] = "COALESCE(a.assistance_form, IF(a.cash_amount IS NULL, 'in_kind', 'cash')) = :a_form"; $params['a_form'] = $f['form']; }
+    if (($f['source'] ?? '') !== '') { $where[] = 'a.source = :a_source'; $params['a_source'] = $f['source']; }
+    return [implode(' AND ', $where) . assistance_hidden_sql('a'), $params];
+}
+
+function report_assistance_stats(PDO $connection, array $f): array
+{
+    [$where, $params] = report_assistance_where($f);
+    $from = 'FROM assistance_distributions a LEFT JOIN residents r ON r.id = a.resident_id LEFT JOIN households h ON h.id = a.household_id';
+    $totals = report_rows($connection, "SELECT COUNT(*) AS given, COUNT(DISTINCT CONCAT(IF(a.household_id IS NULL, 'r', 'h'), COALESCE(a.household_id, a.resident_id))) AS beneficiaries, COALESCE(SUM(a.cash_amount), 0) AS cash, COALESCE(SUM(" . assistance_missing_dv_sql('a') . "), 0) AS no_dv $from WHERE $where", $params)[0];
+    [$waiting_where, $waiting_params] = report_assistance_where($f, 'scheduled');
+    [$void_where, $void_params] = report_assistance_where($f, 'void');
+    $by_category = [];
+    $cash_by_category = [];
+    foreach (report_rows($connection, "SELECT a.assistance_type AS k, COUNT(*) AS n, COALESCE(SUM(a.cash_amount), 0) AS cash $from WHERE $where GROUP BY a.assistance_type ORDER BY n DESC", $params) as $row) {
+        $label = assistance_category_label((string) $row['k']);
+        $by_category[$label] = (int) $row['n'];
+        $cash_by_category[$label] = (float) $row['cash'];
+    }
+    $by_source = [];
+    $cash_by_source = [];
+    foreach (report_rows($connection, "SELECT a.source AS k, COUNT(*) AS n, COALESCE(SUM(a.cash_amount), 0) AS cash $from WHERE $where GROUP BY a.source ORDER BY n DESC", $params) as $row) {
+        $label = $row['k'] !== null ? (assistance_sources()[(string) $row['k']] ?? (string) $row['k']) : 'Not recorded';
+        $by_source[$label] = (int) $row['n'];
+        $cash_by_source[$label] = (float) $row['cash'];
+    }
+    $by_purok = [];
+    foreach (report_rows($connection, "SELECT COALESCE(r.purok, h.purok) AS k, COUNT(*) AS n $from WHERE $where GROUP BY k ORDER BY k", $params) as $row) {
+        $label = (string) $row['k'] !== '' ? residents_purok_label((string) $row['k']) : 'Not recorded';
+        $by_purok[$label] = ($by_purok[$label] ?? 0) + (int) $row['n'];
+    }
+    // Priority groups (snapshot on each record): the keys are fixed strings from assistance_priority_groups().
+    $group_sql = [];
+    foreach (array_keys(assistance_priority_groups()) as $index => $key) $group_sql[] = "COALESCE(SUM(FIND_IN_SET('$key', a.priority_groups) > 0), 0) AS g$index";
+    $group_row = report_rows($connection, 'SELECT ' . implode(', ', $group_sql) . ", COALESCE(SUM(a.priority_groups = ''), 0) AS none $from WHERE $where", $params)[0];
+    $by_group = [];
+    foreach (array_values(assistance_priority_groups()) as $index => $label) $by_group[$label] = (int) $group_row['g' . $index];
+    $by_group['No priority group'] = (int) $group_row['none'];
+    $buckets = report_buckets($f['from'], $f['to']);
+    $trend = report_series(report_rows($connection, "SELECT DATE_FORMAT(a.given_on, '{$buckets['sql']}') AS k, COUNT(*) AS n $from WHERE $where GROUP BY k", $params), $buckets);
+    $items_rows = report_rows($connection, "SELECT i.name, x.unit, SUM(x.quantity) AS quantity FROM assistance_items x INNER JOIN assistance_distributions a ON a.id = x.distribution_id INNER JOIN inventory_items i ON i.id = x.item_id WHERE $where GROUP BY i.id, i.name, x.unit ORDER BY i.name", $params);
+    $payouts = null;
+    if (assistance_payouts_ready($connection)) {
+        $payout_where = ['p.scheduled_on BETWEEN :p_from AND :p_to'];
+        $payout_params = ['p_from' => $f['from'], 'p_to' => $f['to']];
+        if (($f['category'] ?? '') !== '') { $payout_where[] = 'p.assistance_type = :p_category'; $payout_params['p_category'] = $f['category']; }
+        if (($f['form'] ?? '') !== '') { $payout_where[] = 'p.assistance_form = :p_form'; $payout_params['p_form'] = $f['form']; }
+        if (($f['source'] ?? '') !== '') { $payout_where[] = 'p.source = :p_source'; $payout_params['p_source'] = $f['source']; }
+        $payouts = report_rows($connection, "SELECT p.payout_no, p.title, p.status, COUNT(a.id) AS records, COALESCE(SUM(a.status = 'given'), 0) AS given, COALESCE(SUM(a.status = 'scheduled'), 0) AS waiting, COALESCE(SUM(a.status = 'void'), 0) AS void FROM assistance_payouts p LEFT JOIN assistance_distributions a ON a.payout_id = p.id WHERE " . implode(' AND ', $payout_where) . assistance_payout_hidden_sql('p') . ' GROUP BY p.id, p.payout_no, p.title, p.status ORDER BY p.scheduled_on, p.id', $payout_params);
+    }
+    return [
+        'given' => (int) $totals['given'], 'beneficiaries' => (int) $totals['beneficiaries'], 'cash' => $totals['cash'], 'no_dv' => (int) $totals['no_dv'],
+        'items' => array_sum(array_map(static fn (array $r): int => (int) $r['quantity'], $items_rows)),
+        'waiting' => (int) report_value($connection, "SELECT COUNT(*) $from WHERE $waiting_where", $waiting_params),
+        'void' => (int) report_value($connection, "SELECT COUNT(*) $from WHERE $void_where", $void_params),
+        'by_category' => $by_category, 'cash_by_category' => $cash_by_category, 'by_source' => $by_source, 'cash_by_source' => $cash_by_source,
+        'by_purok' => $by_purok, 'by_group' => $by_group, 'trend' => $trend, 'buckets' => $buckets, 'items_rows' => $items_rows, 'payouts' => $payouts,
+        'hidden' => assistance_hide_health(),
+    ];
+}
+
+// Given records for the detail table, with the amount or items as text.
+function report_assistance_rows(PDO $connection, array $f, int $limit, int $offset): array
+{
+    [$where, $params] = report_assistance_where($f);
+    $rows = report_rows($connection, assistance_select() . " WHERE $where ORDER BY a.given_on DESC, a.id DESC LIMIT :lim OFFSET :off", $params + ['lim' => $limit, 'off' => $offset]);
+    $lines = [];
+    if ($rows !== []) {
+        $ids = implode(',', array_map(static fn (array $r): int => (int) $r['id'], $rows));
+        foreach (report_rows($connection, "SELECT x.distribution_id, x.quantity, x.unit, i.name FROM assistance_items x INNER JOIN inventory_items i ON i.id = x.item_id WHERE x.distribution_id IN ($ids) ORDER BY i.name") as $line) $lines[(int) $line['distribution_id']][] = $line;
+    }
+    foreach ($rows as &$row) $row['given_text'] = assistance_given_text(['cash_amount' => $row['cash_amount']], $lines[(int) $row['id']] ?? []);
+    unset($row);
+    return $rows;
+}
+
 // ── Inventory ──────────────────────────────────────────────────────────────────────────────────────────────
 // Stock figures are current (as of today) for items that are not archived. Low stock = supplies whose quantity on
 // hand is at or below their reorder level. Value = unit cost × quantity owned (on hand + borrowed out); items without a
@@ -554,7 +640,8 @@ function report_finance_stats(PDO $connection, array $f): array
         'collections_series' => report_series(array_filter($trend, static fn (array $r): bool => $r['s'] === 'income'), $buckets), 'disbursements_series' => report_series(array_filter($trend, static fn (array $r): bool => $r['s'] === 'expense'), $buckets), 'buckets' => $buckets,
         'income_by_category' => array_values(array_filter($by_category, static fn (array $r): bool => $r['type'] === 'income')), 'expense_by_category' => array_values(array_filter($by_category, static fn (array $r): bool => $r['type'] === 'expense')),
         'fund_balance' => $summary['balance'], 'pending' => $summary['pending'], 'opening' => finance_opening($connection),
-        'budget_year' => $year, 'budget' => finance_budget_ready($connection) ? finance_budget_rows($connection, $year) : null,
+        'budget_year' => $year, 'budget' => finance_budget_ready($connection) ? finance_budget_rows($connection, $year, true) : null,   // the approved (locked) budget
+        'budget_locking' => finance_budget_lock_ready($connection),
     ];
 }
 

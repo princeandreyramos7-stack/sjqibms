@@ -72,7 +72,9 @@ $finance_overview = null;
 require_once __DIR__ . '/includes/finance.php';
 if (role_can('stats.finance') && finance_can('view')) {
     try {
-        if (finance_ready(db())) $finance_overview = db()->query("SELECT COALESCE(SUM(CASE WHEN type = 'income' AND status = 'posted' THEN amount END), 0) AS income, COALESCE(SUM(CASE WHEN type = 'expense' AND status = 'released' THEN amount END), 0) AS expenses, SUM(status = 'pending_approval') AS pending, COUNT(*) AS transactions FROM finance_transactions")->fetch();
+        // Current balance = beginning balance + posted collections − released disbursements; Available for new DVs =
+        // current balance − disbursements pending approval or approved but not yet released (includes/finance.php).
+        if (finance_ready(db())) $finance_overview = finance_cash_position(db()) + db()->query("SELECT COALESCE(SUM(CASE WHEN type = 'income' AND status = 'posted' THEN amount END), 0) AS income, COALESCE(SUM(CASE WHEN type = 'expense' AND status = 'released' THEN amount END), 0) AS expenses, SUM(status = 'pending_approval') AS pending, COUNT(*) AS transactions FROM finance_transactions")->fetch();
     } catch (PDOException) {
         $finance_overview = null;
     }
@@ -109,11 +111,12 @@ require __DIR__ . '/layout/header.php';
             <?php if (has_role(...users_resident_staff_roles())) require __DIR__ . '/layout/staff_personal_panels.php';   // they are residents too ?>
             <?php if ($finance_overview !== null): ?>
             <section class="finance-overview" aria-labelledby="finance-heading">
-                <div class="section-heading"><div><h2 id="finance-heading">Financial Overview</h2><p>All-time posted collections and released disbursements; cancelled and rejected records are excluded. <a class="activity-detail-link" href="finance.php">Open Financial Management</a></p></div></div>
-                <div class="finance-grid">
+                <div class="section-heading"><div><h2 id="finance-heading">Financial Overview</h2><p>All-time posted collections and released disbursements; cancelled and rejected records are excluded. The fund balance includes the beginning balance. <a class="activity-detail-link" href="finance.php">Open Financial Management</a></p></div></div>
+                <div class="finance-grid finance-grid-5">
                     <div class="finance-card is-income"><span>Total Collections</span><strong><?= e($peso((float) $finance_overview['income'])) ?></strong><small>Posted income</small></div>
                     <div class="finance-card is-expense"><span>Total Disbursements</span><strong><?= e($peso((float) $finance_overview['expenses'])) ?></strong><small>Released expenses</small></div>
-                    <div class="finance-card is-net"><span>Net Balance</span><strong><?= e($peso((float) $finance_overview['income'] - (float) $finance_overview['expenses'])) ?></strong><small>Collections less disbursements</small></div>
+                    <div class="finance-card is-net"><span>Current Fund Balance</span><strong><?= e(finance_peso($finance_overview['balance'])) ?></strong><small>Beginning balance + collections − released disbursements</small></div>
+                    <div class="finance-card is-available"><span>Available for New DVs</span><strong><?= e(finance_peso($finance_overview['available'])) ?></strong><small>Less <?= e(finance_peso($finance_overview['committed'])) ?> pending or approved, not yet released</small></div>
                     <div class="finance-card is-pending"><span>Pending Approval</span><strong><?= e((string) (int) $finance_overview['pending']) ?></strong><small>of <?= e((string) (int) $finance_overview['transactions']) ?> recorded</small></div>
                 </div>
             </section>

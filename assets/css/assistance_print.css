@@ -6,3 +6,11 @@
 @media (max-width: 640px) {
     .ast-signatures { grid-template-columns: 1fr; gap: 8mm; }
 }
+
+/* Distribution Sheet (assistance_sheet.php): room to sign or thumbmark on each row. */
+.ast-sheet-table { margin-top: 4mm; }
+.ast-sheet-table td { height: 11mm; }
+.ast-sheet-table small { color: #555; font-size: 7.5pt; }
+.ast-sheet-table tfoot th { border-top: .4mm solid #153f35; border-bottom: 0; background: none; font-size: 8.5pt; }
+.ast-sheet-table thead { display: table-header-group; }
+.ast-sheet-table tr { break-inside: avoid; }

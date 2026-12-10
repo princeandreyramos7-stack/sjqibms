@@ -6,8 +6,11 @@ inventory_require_view();
 $connection = db();
 $ready = inventory_ready($connection);
 // Health Workers: read-only, and only the items of the "Medical" category (forced on the server, whatever the URL says).
+// Treasurer (manages) and Secretary (views only): every category except "Medical" (forced on the server, in inventory_list_where).
 $can_manage = inventory_can_manage();
+$can_report = inventory_can_report();   // Print Report / Export PDF / Excel (QR Labels stay with the System Administrator)
 $medical_only = inventory_medical_only();
+$hidden_category = inventory_hide_medical() && $ready ? inventory_medical_category_id($connection) : null;
 
 // Inventory list: type tabs, summary cards, filters, sortable columns and pagination. Every setting lives in the URL
 // query string, and filtering, sorting and paging all run in SQL (quantity sorts as a number).
@@ -19,7 +22,7 @@ $page = 1;
 $total_pages = 1;
 $cards = [];
 if ($ready) {
-    [$where, $params] = inventory_list_where($state, $connection);
+    [$where, $params] = inventory_list_where($state, $connection);   // Treasurer: Medical items are left out there
     $from = ' FROM inventory_items i INNER JOIN inventory_categories c ON c.id = i.category_id INNER JOIN inventory_locations l ON l.id = i.location_id WHERE ' . implode(' AND ', $where);
     $count = $connection->prepare('SELECT COUNT(*)' . $from);
     $count->execute($params);
@@ -32,7 +35,7 @@ if ($ready) {
     $statement->bindValue('offset', ($page - 1) * $state['per_page'], PDO::PARAM_INT);
     $statement->execute();
     $records = $statement->fetchAll();
-    $cards = $medical_only ? [] : inventory_summary_counts($connection, $state['type']);
+    $cards = $medical_only ? [] : inventory_summary_counts($connection, $state['type'], $hidden_category);
 }
 $first = $total === 0 ? 0 : ($page - 1) * $state['per_page'] + 1;
 $last = min($total, $page * $state['per_page']);
@@ -57,8 +60,8 @@ $extra_action = static function (array $row) use ($tracking): string {
 };
 $overdue = 0;
 if ($tracking) {
-    $statement = $connection->prepare('SELECT COUNT(*) FROM inventory_borrow_records WHERE actual_return_date IS NULL AND expected_return_date < :today');
-    $statement->execute(['today' => date('Y-m-d')]);
+    $statement = $connection->prepare('SELECT COUNT(*) FROM inventory_borrow_records b INNER JOIN inventory_items i ON i.id = b.item_id WHERE b.actual_return_date IS NULL AND b.expected_return_date < :today' . ($hidden_category !== null ? ' AND i.category_id <> :hidden_category' : ''));
+    $statement->execute(['today' => date('Y-m-d')] + ($hidden_category !== null ? ['hidden_category' => $hidden_category] : []));
     $overdue = (int) $statement->fetchColumn();
 }
 // Sortable header: clicking the active column flips the direction; a new column starts ascending.
@@ -70,7 +73,7 @@ $sort_header = static function (string $key, string $label) use ($state, $url): 
     return '<th scope="col" aria-sort="' . $aria . '"><a class="inventory-sort' . ($active ? ' is-active' : '') . '" href="' . e($url(['sort' => $key, 'dir' => $dir, 'page' => 1])) . '" data-live-page>' . e($label) . ' <span aria-hidden="true">' . $arrow . '</span></a></th>';
 };
 
-$render_results = static function () use ($records, $total, $first, $last, $total_pages, $page, $state, $url, $cards, $archive_button, $sort_header, $extra_action, $can_manage, $medical_only): void {
+$render_results = static function () use ($records, $total, $first, $last, $total_pages, $page, $state, $url, $cards, $archive_button, $sort_header, $extra_action, $can_manage, $can_report, $medical_only): void {
     $today = date('Y-m-d');
     $soon = date('Y-m-d', strtotime('+30 days'));
     ?>
@@ -91,16 +94,16 @@ $render_results = static function () use ($records, $total, $first, $last, $tota
         <?php endforeach; ?>
     </div><?php endif; ?>
     <?php if ($records === []): ?>
-        <div class="dashboard-empty-state"><?= inventory_state_filtered($state) ? 'No matching records found.' : ($medical_only ? 'No medicines or medical supplies are recorded yet.' : 'No inventory items yet. Select Add Item to record the first one.') ?></div>
+        <div class="dashboard-empty-state"><?= inventory_state_filtered($state) ? 'No matching records found.' : ($medical_only ? 'No medicines or medical supplies are recorded yet.' : ($can_manage ? 'No inventory items yet. Select Add Item to record the first one.' : 'No inventory items are recorded yet.')) ?></div>
     <?php else: ?>
         <?php $export_query = inventory_query_string(array_merge($state, ['page' => 1])); ?>
         <div class="inventory-results-head">
             <p class="activity-history-meta">Showing <?= e((string) $first) ?>–<?= e((string) $last) ?> of <?= e((string) $total) ?> record<?= $total === 1 ? '' : 's' ?></p>
-            <?php if ($can_manage): ?><div class="inventory-exports" aria-label="Export the filtered list">
+            <?php if ($can_report): ?><div class="inventory-exports" aria-label="Export the filtered list">
                 <a class="btn btn-sm btn-outline-secondary" href="inventory_export.php<?= $export_query !== '' ? '?' . e($export_query) : '' ?>">Export Excel</a>
                 <a class="btn btn-sm btn-outline-secondary" href="inventory_report.php?<?= e($export_query !== '' ? $export_query . '&' : '') ?>print=1" target="_blank" rel="noopener">Export PDF</a>
                 <a class="btn btn-sm btn-outline-secondary" href="inventory_report.php<?= $export_query !== '' ? '?' . e($export_query) : '' ?>" target="_blank" rel="noopener">Print Report</a>
-                <a class="btn btn-sm btn-outline-secondary" href="inventory_labels.php<?= $export_query !== '' ? '?' . e($export_query) : '' ?>" target="_blank" rel="noopener">QR Labels</a>
+                <?php if ($can_manage): ?><a class="btn btn-sm btn-outline-secondary" href="inventory_labels.php<?= $export_query !== '' ? '?' . e($export_query) : '' ?>" target="_blank" rel="noopener">QR Labels</a><?php endif; ?>
             </div><?php endif; ?>
         </div>
         <div class="resident-table-wrap">
@@ -155,8 +158,8 @@ require __DIR__ . '/layout/header.php';
 <div class="app-shell"><?php require __DIR__ . '/layout/sidebar.php'; ?><div class="app-main"><?php require __DIR__ . '/layout/topbar.php'; ?>
 <main class="content">
     <div class="page-heading">
-        <div><h1>Inventory</h1><p><?= $medical_only ? 'Medicines and medical supplies of the barangay (view only).' : 'Barangay property, equipment, and supplies.' ?></p></div>
-        <?php if ($ready && $can_manage): ?><div class="resident-detail-actions"><a class="btn btn-primary announcements-new-btn" href="inventory_form.php">Add Item</a><?php if ($tracking): ?><a class="btn btn-light resident-action-btn" href="inventory_borrowed.php">Borrowed Items<?= $overdue > 0 ? ' <span class="inventory-overdue-count">' . e((string) $overdue) . ' overdue</span>' : '' ?></a><?php endif; ?><a class="btn btn-light resident-action-btn" href="inventory_lists.php">Categories &amp; Locations</a></div><?php endif; ?>
+        <div><h1>Inventory</h1><p><?= $medical_only ? 'Medicines and medical supplies of the barangay (view only).' : ($can_manage ? 'Barangay property, equipment, and supplies.' : 'Barangay property, equipment, and supplies (view only).') ?></p></div>
+        <?php if ($ready && $can_manage): ?><div class="resident-detail-actions"><a class="btn btn-primary announcements-new-btn" href="inventory_form.php">Add Item</a><?php if ($tracking): ?><a class="btn btn-light resident-action-btn" href="inventory_borrowed.php">Borrowed Items<?= $overdue > 0 ? ' <span class="inventory-overdue-count">' . e((string) $overdue) . ' overdue</span>' : '' ?></a><?php endif; ?><?php if (inventory_counts_ready($connection)): ?><a class="btn btn-light resident-action-btn" href="inventory_counts.php">Physical Count</a><?php endif; ?><a class="btn btn-light resident-action-btn" href="inventory_lists.php">Categories &amp; Locations</a></div><?php endif; ?>
     </div>
     <?php if ($success = flash('inventory_success')): ?><div class="announcement-flash" role="status"><?= e($success) ?></div><?php endif; ?>
     <?php if ($failure = flash('inventory_error')): ?><div class="dashboard-status warning" role="alert"><?= e($failure) ?></div><?php endif; ?>
@@ -172,7 +175,7 @@ require __DIR__ . '/layout/header.php';
                 <input type="hidden" name="dir" value="<?= e($state['dir']) ?>" data-inventory-field="dir">
                 <div class="resident-filter-group resident-filter-search"><label class="activity-filter-label" for="inventory-search">Search</label><input class="activity-filter-input" type="search" id="inventory-search" name="q" value="<?= e($state['q']) ?>" maxlength="100" placeholder="Item code, name, custodian or serial no." autocomplete="off" data-live-query></div>
                 <div class="resident-filter-group"><label class="activity-filter-label" for="inventory-status">Status</label><select class="activity-filter-select" id="inventory-status" name="status" data-inventory-field="status"><option value="">All</option><?php foreach (inventory_statuses() as $value => $label): ?><option value="<?= e($value) ?>" <?= $state['status'] === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?><option value="archived" <?= $state['status'] === 'archived' ? 'selected' : '' ?>>Archived</option></select></div>
-                <?php if (!$medical_only): ?><div class="resident-filter-group"><label class="activity-filter-label" for="inventory-category">Category</label><select class="activity-filter-select" id="inventory-category" name="category"><option value="">All</option><?php foreach ($categories as $row): ?><option value="<?= e((string) $row['id']) ?>" <?= $state['category'] === (int) $row['id'] ? 'selected' : '' ?>><?= e($row['name']) ?></option><?php endforeach; ?></select></div><?php endif; ?>
+                <?php if (!$medical_only): ?><div class="resident-filter-group"><label class="activity-filter-label" for="inventory-category">Category</label><select class="activity-filter-select" id="inventory-category" name="category"><option value="">All</option><?php foreach ($categories as $row): if ($hidden_category !== null && (int) $row['id'] === $hidden_category) continue; ?><option value="<?= e((string) $row['id']) ?>" <?= $state['category'] === (int) $row['id'] ? 'selected' : '' ?>><?= e($row['name']) ?></option><?php endforeach; ?></select></div><?php endif; ?>
                 <div class="resident-filter-group"><label class="activity-filter-label" for="inventory-location">Location</label><select class="activity-filter-select" id="inventory-location" name="location"><option value="">All</option><?php foreach ($locations as $row): ?><option value="<?= e((string) $row['id']) ?>" <?= $state['location'] === (int) $row['id'] ? 'selected' : '' ?>><?= e($row['name']) ?></option><?php endforeach; ?></select></div>
                 <div class="resident-filter-group"><label class="activity-filter-label" for="inventory-condition">Condition</label><select class="activity-filter-select" id="inventory-condition" name="condition"><option value="">All</option><?php foreach (inventory_conditions() as $value => $label): ?><option value="<?= e($value) ?>" <?= $state['condition'] === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select></div>
                 <div class="resident-filter-group"><label class="activity-filter-label" for="inventory-per-page">Rows</label><select class="activity-filter-select" id="inventory-per-page" name="per_page"><?php foreach ([10, 25, 50] as $size): ?><option value="<?= $size ?>" <?= $state['per_page'] === $size ? 'selected' : '' ?>><?= $size ?> per page</option><?php endforeach; ?></select></div>

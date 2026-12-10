@@ -173,7 +173,7 @@ function reg_assign_household(PDO $connection, array $application, array $househ
     if ($action !== 'existing') throw new RuntimeException('Choose what to do with the household.');
     $household_id = filter_var($household['household_id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
     $relationship = residents_collapse((string) ($household['household_relationship'] ?? ''));
-    if ($relationship !== '' && !in_array($relationship, residents_relationships(), true)) throw new RuntimeException('Select a valid relationship to the household head.');
+    if ($relationship !== '' && !residents_relationship_valid($relationship)) throw new RuntimeException('Select a valid relationship to the household head.');
     $statement = $connection->prepare('SELECT household_no FROM households WHERE id = :id');
     $statement->execute(['id' => $household_id]);
     $number = $statement->fetchColumn();

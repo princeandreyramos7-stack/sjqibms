@@ -49,11 +49,12 @@ function users_save_health_puroks(PDO $connection, int $user_id, array $puroks):
 }
 
 // ── Health Worker = resident too (they live in the barangay) ──────────────────
-// Staff roles whose account is also their resident profile (they live in the barangay): My Household for both; Health
-// Workers also Document Requests and Disaster Info.
+// Staff roles whose account is also their resident profile (they live in the barangay): My Household, Document Requests
+// and Disaster Info. The Treasurer is not one of them (owner, 2026-12-08): a Treasurer who lives in the barangay makes a
+// separate resident account for their own household.
 function users_resident_staff_roles(): array
 {
-    return ['health_worker', 'treasurer'];
+    return ['health_worker'];
 }
 
 // The resident profile linked to a staff account (users.resident_id), or null.

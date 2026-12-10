@@ -86,3 +86,23 @@
 .ast-mismatch { color: #8a5a14; }
 @media (max-width: 900px) { .ast-head-actions { flex-wrap: wrap; } }
 @media (max-width: 600px) { .ast-head-actions { width: 100%; } .ast-head-actions .btn { flex: 1 1 100%; } }
+/* Household already served for the chosen incident (Relief & Assistance beneficiary list). */
+.ast-claimed { display: block; margin-top: 2px; color: #b23c17; font-size: 11.5px; font-weight: 700; }
+
+/* Senior Citizen badge, payouts (progress meter), "No DV linked" reminder, Void on the Claim List and proof files. */
+.drr-group-senior { background: #eef0fb; color: #3d4a8a; }
+.ast-meter { display: flex; flex-direction: column; gap: 3px; min-width: 140px; }
+.ast-meter-bar { display: block; height: 8px; overflow: hidden; border-radius: 999px; background: #e7ecea; }
+.ast-meter-bar > span { display: block; height: 100%; border-radius: 999px; background: var(--green); }
+.ast-meter-text { color: var(--muted); font-size: 12px; font-weight: 700; }
+.ast-no-dv { display: inline-block; margin-top: 2px; color: #8a5a14; font-size: 12px; font-weight: 700; }
+.ast-incident-sheet { margin: 0 0 10px; }
+.ast-claim-void { margin-top: 4px; font-size: 12px; }
+.ast-claim-void summary { width: max-content; color: var(--muted); cursor: pointer; }
+.ast-claim-void-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+.ast-claim-void-form .form-control { flex: 1 1 220px; max-width: 360px; }
+.ast-proof-list li { position: relative; }
+.ast-proof-remove { margin-top: 6px; }
+.ast-proof-upload { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.ast-payout-records { margin-top: 18px; }
+@media (max-width: 600px) { .ast-claim-void-form .form-control { max-width: none; } }

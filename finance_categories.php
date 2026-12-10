@@ -21,7 +21,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($edit_id && $target === null) throw new RuntimeException('The category no longer exists.');
         if ($action === 'save') {
             $name_input = residents_collapse((string) ($_POST['name'] ?? ''));
-            if (mb_strlen($name_input) < 2 || mb_strlen($name_input) > 80 || !preg_match('/^[\p{L}\p{N}][\p{L}\p{N}\s&.,\'()\/\-]*$/u', $name_input)) $errors['name'] = 'Enter a category name of 2 to 80 characters.';
+            if (($name_error = finance_category_name_error($name_input)) !== null) $errors['name'] = $name_error;
             if (!$target && !array_key_exists($type_input, finance_types())) $errors['type'] = 'Select Income or Expense.';
             if ($errors === []) {
                 if ($target) {
@@ -29,8 +29,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     residents_audit($connection, 'finance_category', $edit_id, 'finance_category_updated', ['name' => $name_input, 'changes' => ['name' => ['old' => $target['name'], 'new' => $name_input]]]);
                     flash('finance_success', 'Category renamed. Transactions using it show the new name.');
                 } else {
-                    $connection->prepare('INSERT INTO finance_categories (name, type, created_by) VALUES (:name, :type, :user)')->execute(['name' => $name_input, 'type' => $type_input, 'user' => current_user()['id']]);
-                    residents_audit($connection, 'finance_category', (int) $connection->lastInsertId(), 'finance_category_created', ['name' => $name_input, 'type' => $type_input]);
+                    finance_category_create($connection, $name_input, $type_input);
                     flash('finance_success', 'Category added.');
                 }
                 redirect('finance_categories.php');
