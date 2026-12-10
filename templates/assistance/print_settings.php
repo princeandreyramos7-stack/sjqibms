@@ -11,8 +11,10 @@
 //   statement      : sentence printed above the signatures ('' for none).
 //   noted_by       : the "Noted by" signature block. Leave 'name' as '' to print a blank line that is signed and
 //                    filled in by hand; type a name to print it under the line.
-// "Received by" prints the name of the person who received the assistance; "Prepared by" prints the name of the user
-// who recorded it. Signatures are always signed by hand (no digital signature).
+//   sheet_title    : title of the Distribution Sheet (the list signed by everyone in a payout or an incident).
+//   sheet_statement: sentence printed above the list on the Distribution Sheet ('' for none).
+// "Received by" prints the name of the person who received the assistance; "Released by" prints the name of the user
+// who released it (marked it as Given). Signatures are always signed by hand (no digital signature).
 // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 return [
     'header_lines' => ['Republic of the Philippines', 'Province of Isabela', 'Municipality of Quirino'],
@@ -23,4 +25,6 @@ return [
     'title' => 'ACKNOWLEDGMENT RECEIPT',
     'statement' => 'I acknowledge that I received the assistance described above from Barangay San Jose.',
     'noted_by' => ['name' => '', 'position' => 'Punong Barangay'],
+    'sheet_title' => 'DISTRIBUTION SHEET',
+    'sheet_statement' => 'We acknowledge that we received the assistance listed opposite our names from Barangay San Jose.',
 ];

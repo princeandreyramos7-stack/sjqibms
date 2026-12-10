@@ -507,7 +507,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 details: parse(trigger.dataset.dialogDetails).concat(summary),
                 checklist: parse(trigger.dataset.dialogChecklist),
                 reason: trigger.dataset.dialogReason || null,
+                // data-dialog-reason-optional="true": the text box may be left empty (for example approval remarks).
+                reasonOptional: trigger.dataset.dialogReasonOptional === 'true',
                 blocked: trigger.dataset.dialogBlocked || null,
+                // data-dialog-hide-confirm="true": a blocked notice shows only the dismiss button (for example a household
+                // that cannot be deleted); without it the confirm button stays visible but disabled.
+                hideConfirm: trigger.dataset.dialogHideConfirm === 'true',
             };
         };
         const extras = {
@@ -556,7 +561,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             if (extras.reason && reasonInput) {
                 extras.reason.hidden = !copy.reason;
-                extras.reasonLabel.textContent = copy.reason ? `${copy.reason} (required)` : '';
+                extras.reasonLabel.textContent = copy.reason ? `${copy.reason} (${copy.reasonOptional ? 'optional' : 'required'})` : '';
                 reasonInput.value = '';
                 reasonInput.classList.remove('is-invalid');
                 extras.reasonError.hidden = true;
@@ -591,6 +596,7 @@ document.addEventListener('DOMContentLoaded', () => {
             formConfirm.classList.toggle('is-danger', copy.danger);
             // A blocked action shows what is missing; its confirm button stays disabled and nothing can be submitted.
             formConfirm.disabled = Boolean(copy.blocked);
+            formConfirm.hidden = Boolean(copy.hideConfirm);
             formDialog.showModal();
             // Focus the reason field when one is required; otherwise the safe choice so a carried-over Enter cannot confirm.
             if (copy.reason && reasonInput) reasonInput.focus(); else formDismiss.focus();
@@ -602,22 +608,28 @@ document.addEventListener('DOMContentLoaded', () => {
             if (submitting || !formTrigger || (formCopyActive && formCopyActive.blocked)) return;
             if (formCopyActive && formCopyActive.reason && reasonInput) {
                 const reason = reasonInput.value.replace(/\s+/g, ' ').trim();
-                if (reason.length < 5 || reason.length > 500) {
-                    extras.reasonError.textContent = 'Enter a reason of 5 to 500 characters.';
+                const optional = formCopyActive.reasonOptional;
+                if (optional ? reason.length > 500 : (reason.length < 5 || reason.length > 500)) {
+                    extras.reasonError.textContent = optional ? 'Remarks must not exceed 500 characters.' : 'Enter a reason of 5 to 500 characters.';
                     extras.reasonError.hidden = false;
                     reasonInput.classList.add('is-invalid');
                     reasonInput.focus();
                     return;
                 }
-                const field = formTrigger.form && formTrigger.form.querySelector('input[name="reason"]');
-                if (!field) return;
-                field.value = reason;
+                if (formMode === 'event') {
+                    // An in-page action (data-dialog-event) receives the reason in the event instead of a form field.
+                    formTrigger.dataset.dialogReasonValue = reason;
+                } else {
+                    const field = formTrigger.form && formTrigger.form.querySelector('input[name="reason"]');
+                    if (!field) return;
+                    field.value = reason;
+                }
             }
             if (formMode === 'event') {
                 const trigger = formTrigger;
                 formTrigger = null;
                 formDialog.close();
-                trigger.dispatchEvent(new CustomEvent('form-dialog-confirmed', { bubbles: true }));
+                trigger.dispatchEvent(new CustomEvent('form-dialog-confirmed', { bubbles: true, detail: { reason: trigger.dataset.dialogReasonValue || '' } }));
                 return;
             }
             formConfirm.disabled = true;
@@ -862,6 +874,25 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
 
+    // Tabs that show one panel of the same page without reloading ([data-tab-switch] holding [data-tab] links, with
+    // [data-tab-panel] panels; used by the Household membership history). Without JavaScript the links reload the page.
+    document.querySelectorAll('[data-tab-switch]').forEach((tabSwitch) => {
+        const scope = tabSwitch.parentElement;
+        const tabs = tabSwitch.querySelectorAll('[data-tab]');
+        tabSwitch.addEventListener('click', (event) => {
+            const tab = event.target.closest('[data-tab]');
+            if (!tab) return;
+            event.preventDefault();
+            tabs.forEach((item) => {
+                const selected = item === tab;
+                item.classList.toggle('active', selected);
+                item.setAttribute('aria-current', selected ? 'true' : 'false');
+            });
+            scope.querySelectorAll('[data-tab-panel]').forEach((panel) => { panel.hidden = panel.dataset.tabPanel !== tab.dataset.tab; });
+            window.history.replaceState(window.history.state, '', tab.href);
+        });
+    });
+
     // VIEW switch (Residents: By Purok / By Age Group): shows one folder group without reloading. The choice is kept in the
     // form's hidden "view" field (so Live Search URLs carry it) and in the address bar. Without JavaScript the links reload the page.
     document.querySelectorAll('[data-folder-view-switch]').forEach((viewSwitch) => {
@@ -948,7 +979,9 @@ document.addEventListener('DOMContentLoaded', () => {
             const sequence = (query.lookupSequence || 0) + 1;
             query.lookupSequence = sequence;
             try {
-                const response = await fetch(`case_resident_lookup.php?q=${encodeURIComponent(term)}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+                // Pages may point the lookup at their own endpoint (e.g. the Borrower's Slip); Complaints keep the default.
+                const lookupUrl = block.dataset.lookupUrl || 'case_resident_lookup.php';
+                const response = await fetch(`${lookupUrl}?q=${encodeURIComponent(term)}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
                 const data = response.ok ? await response.json() : { results: [] };
                 if (sequence !== query.lookupSequence) return;
                 const items = Array.isArray(data.results) ? data.results : [];

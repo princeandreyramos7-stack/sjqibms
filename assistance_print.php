@@ -5,12 +5,13 @@ assistance_require_view();
 $connection = db();
 if (!assistance_ready($connection)) { flash('assistance_error', 'Relief & Assistance needs its database update first.'); redirect('assistance.php'); }
 
-// Acknowledgment Receipt (A4) of a Given record, signed by hand: Received by (the person who received it), Prepared by
-// (the user who recorded it) and Noted by (templates/assistance/print_settings.php). "Print / Save as PDF" uses the
+// Acknowledgment Receipt (A4) of a Given record, signed by hand: Received by (the person who received it), Released by
+// (the user who released it — marked it as Given; the user who recorded it for records made before that was kept) and
+// Noted by (templates/assistance/print_settings.php). "Print / Save as PDF" uses the
 // browser's print dialog. Scheduled and Void records have no acknowledgment.
 $id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
 $entry = $id ? assistance_find($connection, $id) : null;
-if ($entry === null) { http_response_code(404); exit('Record not found.'); }
+if ($entry === null || !assistance_record_visible($connection, $entry)) { http_response_code(404); exit('Record not found.'); }
 if ($entry['status'] !== 'given') { flash('assistance_error', 'Only a Given record has an acknowledgment to print.'); redirect('assistance_view.php?id=' . $entry['id']); }
 $lines = assistance_items($connection, (int) $entry['id']);
 $settings = assistance_print_settings();
@@ -69,10 +70,10 @@ $form = assistance_form_of($entry);
                 <p class="drp-signature-position"><?= $entry['receiver_relationship'] ? e($entry['receiver_relationship']) . ' of the beneficiary' : 'Beneficiary' ?></p>
             </div>
             <div class="drp-signature">
-                <p class="drp-signature-label">Prepared by:</p>
+                <p class="drp-signature-label">Released by:</p>
                 <p class="drp-signature-line"></p>
-                <p class="drp-signature-name"><?= e((string) ($entry['created_by_name'] ?? '')) ?></p>
-                <p class="drp-signature-position">Recorded in SJQIBMS</p>
+                <p class="drp-signature-name"><?= e((string) ($entry['given_by_name'] ?? $entry['created_by_name'] ?? '')) ?></p>
+                <p class="drp-signature-position">Barangay staff</p>
             </div>
             <div class="drp-signature">
                 <p class="drp-signature-label">Noted by:</p>

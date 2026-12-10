@@ -13,6 +13,9 @@ $column = $tab === 'locations' ? 'location_id' : 'category_id';
 $singular = $tab === 'locations' ? 'location' : 'category';
 $max = $tab === 'locations' ? 120 : 80;
 $edit_id = filter_var($_GET['edit'] ?? $_POST['edit_id'] ?? null, FILTER_VALIDATE_INT) ?: null;
+// Treasurer: the Medical category is kept by the System Administrator (not listed, renamed or deactivated here).
+$hidden_category = $tab === 'categories' && inventory_hide_medical() ? inventory_medical_category_id($connection) : null;
+if ($hidden_category !== null && $edit_id === $hidden_category) { http_response_code(404); exit('Category not found.'); }
 $errors = [];
 $form_error = null;
 $name_input = '';
@@ -48,6 +51,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $rows = $connection->query("SELECT t.id, t.name, t.is_active, (SELECT COUNT(*) FROM inventory_items i WHERE i.$column = t.id AND i.archived_at IS NULL) AS items FROM $table t ORDER BY t.is_active DESC, t.name")->fetchAll();
+if ($hidden_category !== null) $rows = array_values(array_filter($rows, static fn (array $row): bool => (int) $row['id'] !== $hidden_category));
 $editing = null;
 foreach ($rows as $row) if ($edit_id && (int) $row['id'] === $edit_id) $editing = $row;
 $name_value = $_SERVER['REQUEST_METHOD'] === 'POST' ? $name_input : (string) ($editing['name'] ?? '');

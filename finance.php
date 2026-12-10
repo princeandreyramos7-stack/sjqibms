@@ -53,10 +53,10 @@ $actions = static function (array $row) use ($return, $connection): string {
     $warning_text = $warning !== null ? ' Budget warning: ' . finance_budget_message($warning, (string) $row['category_name']) : '';
     $html = '<div class="management-actions fin-actions"><a class="btn btn-sm btn-outline-primary" href="finance_view.php?id=' . $id . '">View</a>';
     if ($can['edit']) $html .= '<a class="btn btn-sm btn-outline-primary" href="finance_form.php?id=' . $id . '">Edit</a>';
-    if ($can['approve']) $html .= '<form method="post" action="finance_action.php" class="doc-action-form">' . csrf_field() . '<input type="hidden" name="id" value="' . $id . '"><input type="hidden" name="action" value="approve"><input type="hidden" name="return" value="' . e($return) . '"><button class="btn btn-sm btn-outline-primary" type="submit" data-form-confirm="custom" data-dialog-heading="Approve this disbursement?" data-dialog-message="' . e($row['reference_no'] . ' — ' . finance_peso($row['amount']) . ' to ' . $row['payor_or_payee'] . '. The Treasurer will be notified and can release the payment.' . $warning_text) . '" data-dialog-confirm="Approve" data-dialog-dismiss="Cancel">Approve</button></form>';
+    if ($can['approve']) $html .= '<form method="post" action="finance_action.php" class="doc-action-form">' . csrf_field() . '<input type="hidden" name="id" value="' . $id . '"><input type="hidden" name="action" value="approve"><input type="hidden" name="return" value="' . e($return) . '"><input type="hidden" name="reason" value=""><button class="btn btn-sm btn-outline-primary" type="submit" data-form-confirm="custom" data-dialog-heading="Approve this disbursement?" data-dialog-message="' . e($row['reference_no'] . ' — ' . finance_peso($row['amount']) . ' to ' . $row['payor_or_payee'] . '. The Treasurer will be notified and can release the payment. You may add remarks for the Treasurer.' . $warning_text) . '" data-dialog-reason="Remarks for the Treasurer" data-dialog-reason-optional="true" data-dialog-confirm="Approve" data-dialog-dismiss="Cancel">Approve</button></form>';
     if ($can['reject']) $html .= '<a class="btn btn-sm btn-outline-danger" href="finance_view.php?id=' . $id . '#reject">Reject</a>';
     if ($can['release']) $html .= '<a class="btn btn-sm btn-outline-primary" href="finance_view.php?id=' . $id . '#release">Release</a>';
-    if ($can['cancel']) $html .= '<a class="btn btn-sm btn-outline-danger" href="finance_view.php?id=' . $id . '#cancel">Cancel</a>';
+    if ($can['cancel'] && !$can['closed']) $html .= '<a class="btn btn-sm btn-outline-danger" href="finance_view.php?id=' . $id . '#cancel">Cancel</a>';
     return $html . '</div>';
 };
 
@@ -131,6 +131,9 @@ require __DIR__ . '/layout/header.php';
     <?php if ($ready): ?><?= finance_summary_cards(finance_summary($connection)) ?><?php endif; ?>
     <?php if ($success = flash('finance_success')): ?><div class="announcement-flash" role="status"><?= e($success) ?></div><?php endif; ?>
     <?php if ($failure = flash('finance_error')): ?><div class="dashboard-status warning" role="alert"><?= e($failure) ?></div><?php endif; ?>
+    <?php if ($warning = flash('finance_warning')): ?><div class="dashboard-status warning" role="alert"><?= e($warning) ?></div><?php endif; ?>
+    <?php // OR sequence: a warning on the All and Collections tabs when an OR number between two recorded ones is missing. ?>
+    <?php if ($ready && !$warning && in_array($state['tab'], ['', 'collections'], true) && ($gap = finance_or_gap_message(finance_or_gaps($connection))) !== null): ?><div class="dashboard-status warning fin-or-gap" role="status"><?= e($gap) ?></div><?php endif; ?>
     <?php if (!$ready): ?>
         <div class="dashboard-status warning" role="status">Financial Management needs its database tables before transactions can be recorded. No records have been changed.</div>
     <?php else: ?>

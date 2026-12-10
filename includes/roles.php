@@ -123,6 +123,9 @@ function role_capabilities(): array
         'announcements.manage' => ['super_admin', 'secretary', 'official', 'health_worker'],   // Health Workers: Health announcements only (includes/announcements.php)
         // Relief & Assistance: record, edit, mark as given and void (everyone with the menu item may view and print).
         'assistance.manage' => ['super_admin', 'secretary', 'official', 'punong_barangay'],
+        // Relief & Assistance: mark Scheduled assistance as Given (release it) and upload proof. The Treasurer releases
+        // cash and supplies but never sees Medical or Medicine Assistance (includes/assistance.php).
+        'assistance.release' => ['super_admin', 'secretary', 'official', 'punong_barangay', 'treasurer'],
         // Projects: add and edit (the Treasurer, Health Workers and residents view only).
         'projects.manage' => ['super_admin', 'secretary', 'official'],
         // Activity history (the modules each role may see are listed in role_activity_modules()).
@@ -159,7 +162,7 @@ function role_activity_modules(): array
 {
     return match (current_user()['role'] ?? '') {
         'secretary' => ['announcements', 'residents', 'households', 'documents', 'complaints', 'assistance'],
-        'treasurer' => ['finance'],
+        'treasurer' => ['finance', 'inventory'],   // Inventory: as the Supplies and Property Officer (no Medical items)
         default => [],
     };
 }

@@ -9,7 +9,10 @@ if (!$resident) { http_response_code(404); exit('Resident not found.'); }
 $assignable_statuses = ['active', 'pending'];
 // Household Management links here with ?household_id= to pre-select a destination; the choice is still validated and confirmed as usual.
 $preselected_household = filter_var($_GET['household_id'] ?? null, FILTER_VALIDATE_INT) ?: null;
-$household = ['mode' => 'existing', 'household_id' => $preselected_household, 'relationship' => null, 'new' => ['household_no' => '', 'address' => '', 'purok' => '']];
+// "Move to New Household" (?split=1, from Manage Household): the member, for example a married child, starts a new
+// household and becomes its head, keeping the same resident profile; the old membership is kept as history.
+$split = !$preselected_household && (string) ($_GET['split'] ?? '') === '1';
+$household = ['mode' => $split ? 'new' : 'existing', 'household_id' => $preselected_household, 'relationship' => null, 'new' => ['household_no' => '', 'address' => '', 'purok' => ''], 'make_head' => true];
 $errors = [];
 $form_error = null;
 $action = '';
@@ -19,7 +22,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!verify_csrf_token($_POST['csrf_token'] ?? null)) $form_error = 'Your session token expired. Please try again.';
     elseif (!in_array($action, ['assign', 'transfer', 'remove', 'relationship', 'head'], true)) $form_error = 'Invalid household action.';
     if (in_array($action, ['assign', 'transfer'], true)) {
-        $check = residents_validate_household($connection, $_POST, false);
+        $check = residents_validate_household($connection, $_POST, false, $resident['sex'] ?? null, $id);
         $household = $check['values'];
         $errors = $check['errors'];
     }
@@ -36,14 +39,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($action === 'assign' && $current !== null) throw new RuntimeException('This resident already has a current household. Use Transfer instead.');
                 if ($action === 'transfer' && $current === null) throw new RuntimeException('This resident has no current household to transfer from.');
                 if ($action === 'transfer' && $household['mode'] === 'existing' && (int) $household['household_id'] === (int) $current['household_id']) throw new RuntimeException('Select a different household for the transfer.');
-                $closed = $action === 'transfer' ? residents_close_membership($connection, $id, $today) : [];
+                if ($action === 'transfer') residents_require_not_head_with_members($connection, $id);
+                $target = $connection->prepare('SELECT household_no FROM households WHERE id = :id');
+                $target->execute(['id' => (int) $household['household_id']]);
+                $target_no = $household['mode'] === 'new' ? $household['new']['household_no'] : (string) $target->fetchColumn();
+                $closed = $action === 'transfer' ? residents_close_membership($connection, $id, $today, 'Moved to ' . $target_no) : [];
                 $household_id = residents_open_membership($connection, $id, $household);
                 residents_audit($connection, 'resident', $id, $action === 'assign' ? 'resident_household_assigned' : 'resident_household_transferred', ['household_id' => $household_id, 'relationship_to_head' => $household['relationship']] + ($closed === [] ? [] : ['previous_household_id' => $closed['closed_household_id'], 'cleared_head_household_ids' => $closed['cleared_head_household_ids']]));
                 $message = $action === 'assign' ? 'Household assigned successfully.' : 'Resident transferred to the new household. The previous membership was kept as history.';
             } elseif ($action === 'remove') {
                 if ($current === null) throw new RuntimeException('This resident has no current household.');
-                $closed = residents_close_membership($connection, $id, $today);
-                residents_audit($connection, 'resident', $id, 'resident_household_removed', $closed);
+                residents_require_not_head_with_members($connection, $id);
+                // A reason is required (kept in the history and the audit log for the System Administrator).
+                $remove_reason = residents_collapse((string) ($_POST['reason'] ?? ''));
+                if (mb_strlen($remove_reason) < 5 || mb_strlen($remove_reason) > 500) throw new RuntimeException('Enter the reason for removing this resident from the household (5 to 500 characters).');
+                $closed = residents_close_membership($connection, $id, $today, 'Removed: ' . $remove_reason);
+                residents_audit($connection, 'resident', $id, 'resident_household_removed', $closed + ['household_no' => $current['household_no'], 'reason' => $remove_reason, 'via' => 'Manage Household Assignment']);
                 $message = 'Resident removed from the household. The membership was kept as history; household assignment is now pending.';
             } elseif ($action === 'relationship') {
                 if ($current === null) throw new RuntimeException('This resident has no current household.');
@@ -56,7 +67,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ((string) $designated_head !== (string) ($_POST['form_head_id'] ?? '')) throw new RuntimeException('The Household Head was changed by another action. Review the current household and try again.');
                 if ($designated_head === $id) throw new RuntimeException('This resident is the designated Household Head, so their relationship is Household Head. Assign a different head first to record another relationship.');
                 $relationship = residents_collapse($_POST['relationship_to_head'] ?? '');
-                if ($relationship !== '' && !in_array($relationship, residents_relationships(), true)) throw new RuntimeException('Select a valid relationship.');
+                if ($relationship !== '' && !residents_relationship_valid($relationship)) throw new RuntimeException('Select a valid relationship.');
+                if (residents_relationship_conflicts($relationship, $locked['sex'] ?? null)) throw new RuntimeException('"' . $relationship . '" does not match the sex of this resident. Choose another relationship.');
+                if ($relationship !== (string) $current['relationship_to_head'] && ($spouse_error = residents_household_spouse_error($connection, (int) $current['household_id'], $id, $relationship, $locked['sex'] ?? null)) !== null) throw new RuntimeException($spouse_error);
                 $update = $connection->prepare('UPDATE resident_households SET relationship_to_head = :relationship WHERE resident_id = :resident_id AND household_id = :household_id AND is_primary = 1 AND left_at IS NULL');
                 $update->execute(['relationship' => $relationship === '' ? null : $relationship, 'resident_id' => $id, 'household_id' => $current['household_id']]);
                 residents_audit($connection, 'resident', $id, 'resident_household_updated', ['household_id' => (int) $current['household_id'], 'relationship_to_head' => $relationship === '' ? null : $relationship]);
@@ -117,6 +130,7 @@ require __DIR__ . '/layout/header.php';
 <main class="content">
 <?php if ($success = flash('resident_success')): ?><div class="announcement-flash" role="status"><?= e($success) ?></div><?php endif; ?>
 <section class="dashboard-panel resident-form-panel">
+    <?php if ($split && $_SERVER['REQUEST_METHOD'] !== 'POST'): ?><p class="resident-transfer-notice" role="status"><strong>Move to New Household:</strong> fill in the new household below. The resident keeps the same profile and becomes the head of the new household; the membership in the current household is kept as history.</p><?php endif; ?>
     <a class="announcement-back" href="resident_view.php?id=<?= e((string) $id) ?>"><span aria-hidden="true">&larr;</span> Back</a>
     <div class="page-heading"><div><span class="eyebrow">Resident #<?= e((string) $id) ?></span><h1>Manage Household Assignment</h1><p><?= e(residents_full_name($resident)) ?> · <?= residents_status_badge($resident['status']) ?></p></div></div>
     <?php if ($form_error !== null): ?><div class="alert alert-danger" role="alert"><?= e($form_error) ?></div><?php elseif ($errors !== []): ?><div class="alert alert-danger" role="alert">Please correct the highlighted fields.</div><?php endif; ?>
@@ -140,7 +154,7 @@ require __DIR__ . '/layout/header.php';
             <?php else: ?>
             <form method="post" class="resident-inline-form">
                 <?= csrf_field() ?><input type="hidden" name="action" value="relationship"><input type="hidden" name="form_household_id" value="<?= e((string) $membership['household_id']) ?>"><input type="hidden" name="form_head_id" value="<?= e((string) ($head_id ?? '')) ?>">
-                <div><label class="form-label" for="current_relationship">Relationship to Household Head</label><select class="form-select" id="current_relationship" name="relationship_to_head"><option value="">Not specified</option><?php foreach (residents_relationships() as $relationship): ?><option value="<?= e($relationship) ?>" <?= $membership['relationship_to_head'] === $relationship ? 'selected' : '' ?>><?= e($relationship) ?></option><?php endforeach; ?></select></div>
+                <div><label class="form-label" for="current_relationship">Relationship to Household Head</label><select class="form-select" id="current_relationship" name="relationship_to_head"><option value="">Not specified</option><?php foreach (array_unique(array_merge(array_filter(residents_relationship_options($resident['sex'] ?? null), static fn (string $option): bool => residents_household_spouse_error($connection, (int) $membership['household_id'], $id, $option, $resident['sex'] ?? null) === null), array_filter([(string) $membership['relationship_to_head']]))) as $relationship): ?><option value="<?= e($relationship) ?>" <?= $membership['relationship_to_head'] === $relationship ? 'selected' : '' ?>><?= e($relationship) ?></option><?php endforeach; ?></select></div>
                 <button class="btn btn-light resident-action-btn" type="submit" data-form-confirm="custom" data-dialog-heading="Update relationship?" data-dialog-message="Save the resident's relationship to the Household Head?" data-dialog-confirm="Update Relationship">Update</button>
             </form>
             <?php endif; ?>
@@ -179,14 +193,14 @@ require __DIR__ . '/layout/header.php';
 
     <?php if ($membership !== null): ?>
     <form method="post" class="resident-remove-form">
-        <?= csrf_field() ?><input type="hidden" name="action" value="remove"><input type="hidden" name="form_household_id" value="<?= e((string) $membership['household_id']) ?>">
-        <button class="btn btn-sm announcement-delete-btn" type="submit" data-form-confirm="custom" data-dialog-heading="Remove from household?" data-dialog-message="The current membership will be closed today and kept as history. The resident's status does not change, and household assignment becomes pending." data-dialog-confirm="Remove from Household" data-dialog-danger="true">Remove from household</button>
+        <?= csrf_field() ?><input type="hidden" name="action" value="remove"><input type="hidden" name="form_household_id" value="<?= e((string) $membership['household_id']) ?>"><input type="hidden" name="reason" value="">
+        <button class="btn btn-sm announcement-delete-btn" type="submit" data-form-confirm="custom" data-dialog-heading="Remove from household?" data-dialog-message="The current membership will be closed today and kept as history with your reason. The resident's status does not change, and household assignment becomes pending." data-dialog-reason="Reason for removing (for example: moved out, married, deceased)" data-dialog-confirm="Remove from Household" data-dialog-danger="true">Remove from household</button>
     </form>
     <?php endif; ?>
 
     <?php if ($history !== []): ?>
         <h3 class="resident-subheading">Previous households</h3>
-        <ul class="resident-history"><?php foreach ($history as $past): ?><li><strong><?= e($past['household_no']) ?></strong><span><?= e($past['joined_at'] ? residents_format_date($past['joined_at']) : 'Unknown') ?> – <?= e($past['left_at'] ? residents_format_date($past['left_at']) : 'Open') ?></span></li><?php endforeach; ?></ul>
+        <ul class="resident-history"><?php foreach ($history as $past): ?><li><strong><?= e($past['household_no']) ?></strong><span><?= e($past['joined_at'] ? residents_format_date($past['joined_at']) : 'Unknown') ?> – <?= e($past['left_at'] ? residents_format_date($past['left_at']) : 'Open') ?><?= !empty($past['left_reason']) ? ' · ' . e($past['left_reason']) : '' ?></span></li><?php endforeach; ?></ul>
     <?php endif; ?>
     <?php require __DIR__ . '/layout/form_confirm_dialog.php'; ?>
 </section>

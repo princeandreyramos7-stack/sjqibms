@@ -35,6 +35,8 @@ try {
     if ($action === 'attach') {
         try { [$stored_file, $mime, $size] = finance_store_attachment($_FILES['attachment'] ?? []); } catch (RuntimeException $exception) { $field_errors(['attachment' => $exception->getMessage()], [], 'attachment'); }
     }
+    // Approvals, releases and cancellations pass the cash checks one at a time (see finance_cash_lock).
+    if (in_array($action, ['approve', 'release', 'cancel'], true)) finance_cash_lock($connection);
     $connection->beginTransaction();
     $record = finance_find($connection, $id, true);
     if ($record === null) throw new RuntimeException('The transaction no longer exists.');
@@ -43,9 +45,15 @@ try {
 
     if ($action === 'approve') {
         if (!$can['approve']) throw new RuntimeException($reference . ' is no longer waiting for approval.');
-        $connection->prepare("UPDATE finance_transactions SET status = 'approved', approved_by = :user, approved_at = NOW() WHERE id = :id")->execute(['user' => $user, 'id' => $id]);
-        finance_audit($connection, $id, 'finance_approved', ['reference' => $reference, 'changes' => ['status' => ['old' => 'pending_approval', 'new' => 'approved']]]);
-        finance_notify($connection, $id, 'treasurer', 'finance_approved', 'Disbursement approved: ' . $reference, finance_peso($record['amount']) . ' to ' . $record['payor_or_payee'] . ' was approved and can now be released.');
+        // Cash: the amount must fit the current balance less the OTHER pending and approved disbursements.
+        if (($cash_error = finance_cash_error($connection, (string) $record['amount'], $id, 'approved')) !== null) throw new RuntimeException($cash_error);
+        // Optional remarks for the Treasurer (sent as "reason" by the approval dialog), up to 500 characters.
+        $remarks = residents_collapse((string) ($_POST['reason'] ?? ''));
+        if (mb_strlen($remarks) > 500) throw new RuntimeException('Remarks must not exceed 500 characters. ' . $reference . ' was not approved.');
+        if (finance_approval_remarks_ready($connection)) $connection->prepare("UPDATE finance_transactions SET status = 'approved', approved_by = :user, approved_at = NOW(), approval_remarks = :remarks WHERE id = :id")->execute(['user' => $user, 'remarks' => $remarks !== '' ? $remarks : null, 'id' => $id]);
+        else $connection->prepare("UPDATE finance_transactions SET status = 'approved', approved_by = :user, approved_at = NOW() WHERE id = :id")->execute(['user' => $user, 'id' => $id]);
+        finance_audit($connection, $id, 'finance_approved', ['reference' => $reference, 'changes' => ['status' => ['old' => 'pending_approval', 'new' => 'approved']]] + ($remarks !== '' ? ['remarks' => $remarks] : []));
+        finance_notify($connection, $id, 'treasurer', 'finance_approved', 'Disbursement approved: ' . $reference, finance_peso($record['amount']) . ' to ' . $record['payor_or_payee'] . ' was approved and can now be released.' . ($remarks !== '' ? ' Remarks: ' . $remarks : ''));
         $message = $reference . ' was approved. The Treasurer was notified.';
     } elseif ($action === 'reject') {
         $reason = residents_collapse((string) ($_POST['reason'] ?? ''));
@@ -57,26 +65,52 @@ try {
         $message = $reference . ' was rejected. The Treasurer was notified.';
     } elseif ($action === 'release') {
         if (!$can['release']) throw new RuntimeException($reference . ' can be released only after it is approved.');
+        // The cash may have dropped since approval (for example a cancelled OR): never pay out more than the fund holds.
+        if (($cash_error = finance_cash_error($connection, (string) $record['amount'], $id, 'released')) !== null) throw new RuntimeException($cash_error);
         $mode = (string) ($_POST['payment_mode'] ?? '');
         $check = strtoupper(residents_collapse((string) ($_POST['check_no'] ?? '')));
         $date_input = trim((string) ($_POST['release_date'] ?? ''));
         $date = finance_valid_date($date_input);
         $errors = [];
-        if (!array_key_exists($mode, finance_payment_mode_options())) $errors['payment_mode'] = 'Select the mode of payment.';
+        $bank = finance_bank_ready($connection);
+        $account = finance_mode_account($mode);   // cash: Cash on Hand; check / bank transfer: Cash in Bank
+        if (!array_key_exists($mode, finance_payment_mode_options('release'))) $errors['payment_mode'] = 'Select the mode of payment.';
         elseif ($mode === 'check' && !preg_match('/^[A-Z0-9\-]{3,40}$/', $check)) $errors['check_no'] = 'Enter the check number (letters, numbers and dashes).';
+        elseif ($mode === 'bank_transfer' && $check !== '' && !preg_match('/^[A-Z0-9\-\/ ]{3,40}$/', $check)) $errors['check_no'] = 'Enter the transfer reference (letters, numbers, dashes), or leave it blank.';
+        // The account the money comes from must hold it (Cash on Hand for cash, Cash in Bank for checks and transfers).
+        elseif ($bank && ($account_error = finance_cash_error($connection, (string) $record['amount'], $id, 'released', $account)) !== null) $errors['payment_mode'] = $account_error;
         if ($date === null) $errors['release_date'] = 'Enter a valid date.';
         elseif ($date > new DateTimeImmutable('today')) $errors['release_date'] = 'The release date cannot be in the future.';
         elseif ($date_input < substr((string) $record['approved_at'], 0, 10)) $errors['release_date'] = 'The release date cannot be before the approval date.';
         elseif (($earliest = finance_earliest_date($connection)) !== null && $date_input < $earliest) $errors['release_date'] = 'The release date cannot be before the beginning balance date.';
+        elseif (($closed = finance_closed_error($connection, $date_input, 'released')) !== null) $errors['release_date'] = $closed;
+        else {
+            // A back-dated release must not make the fund go below zero on that day or after it (the money had not come
+            // in yet). Only a release that makes the lowest balance worse is stopped.
+            $balance_account = $bank ? $account : null;
+            $before = finance_lowest_balance($connection, 0, null, $balance_account);
+            $after = finance_lowest_balance($connection, 0, [$date_input, -finance_cents((string) $record['amount'])], $balance_account);
+            if ($after['cents'] < 0 && $after['cents'] < $before['cents']) $errors['release_date'] = 'Released on ' . finance_format_date($date_input) . ', ' . ($bank ? finance_accounts()[$account] : 'the fund balance') . ' would drop to ' . finance_peso(finance_from_cents($after['cents'])) . ' on ' . finance_format_date($after['date']) . ': the money was not yet ' . ($bank ? 'there' : 'in the fund') . ' on that day. Use a later release date.';
+        }
         if ($errors !== []) { $connection->rollBack(); $field_errors($errors, ['payment_mode' => $mode, 'check_no' => $check, 'release_date' => $date_input], 'release'); }
-        if ($mode !== 'check') $check = null;
-        $connection->prepare("UPDATE finance_transactions SET status = 'released', payment_mode = :mode, check_no = :check, release_date = :date, released_by = :user, released_at = NOW() WHERE id = :id")->execute(['mode' => $mode, 'check' => $check, 'date' => $date_input, 'user' => $user, 'id' => $id]);
-        finance_audit($connection, $id, 'finance_released', ['reference' => $reference, 'changes' => ['status' => ['old' => 'approved', 'new' => 'released'], 'payment_mode' => ['old' => null, 'new' => $mode], 'check_no' => ['old' => null, 'new' => $check], 'release_date' => ['old' => null, 'new' => $date_input]]]);
+        if (!in_array($mode, ['check', 'bank_transfer'], true) || $check === '') $check = null;
+        $connection->prepare("UPDATE finance_transactions SET status = 'released', payment_mode = :mode, check_no = :check, release_date = :date, released_by = :user, released_at = NOW()" . ($bank ? ', fund_account = :account' : '') . ' WHERE id = :id')->execute(['mode' => $mode, 'check' => $check, 'date' => $date_input, 'user' => $user, 'id' => $id] + ($bank ? ['account' => $account] : []));
+        finance_audit($connection, $id, 'finance_released', ['reference' => $reference, 'changes' => ['status' => ['old' => 'approved', 'new' => 'released'], 'payment_mode' => ['old' => null, 'new' => $mode], 'check_no' => ['old' => null, 'new' => $check], 'release_date' => ['old' => null, 'new' => $date_input]] + ($bank ? ['fund_account' => ['old' => null, 'new' => $account]] : [])]);
         $message = $reference . ' was released (' . finance_peso($record['amount']) . ').';
     } elseif ($action === 'cancel') {
         $reason = residents_collapse((string) ($_POST['reason'] ?? ''));
         if (!$can['cancel']) throw new RuntimeException($reference . ' cannot be cancelled.');
         if (mb_strlen($reason) < 5 || mb_strlen($reason) > 255) { $connection->rollBack(); $field_errors(['cancel_reason' => 'Give the reason for cancelling (5 to 255 characters).'], ['cancel_reason' => $reason], 'cancel'); }
+        // Month Closing: a posted collection or a released disbursement of a closed month stays as it is.
+        $book_date = $record['status'] === 'posted' ? (string) $record['transaction_date'] : ($record['status'] === 'released' ? (string) $record['release_date'] : null);
+        if (($closed = finance_closed_error($connection, $book_date, 'cancelled')) !== null) throw new RuntimeException($reference . ' was not cancelled. ' . $closed);
+        // A collection whose money was already paid out cannot be cancelled: the fund would go below zero.
+        if ($record['status'] === 'posted') {
+            $balance_account = finance_bank_ready($connection) ? (string) $record['fund_account'] : null;   // its own account
+            $before = finance_lowest_balance($connection, 0, null, $balance_account);
+            $after = finance_lowest_balance($connection, $id, null, $balance_account);
+            if ($after['cents'] < 0 && $after['cents'] < $before['cents']) throw new RuntimeException($reference . ' was not cancelled: without its ' . finance_peso($record['amount']) . ' ' . ($balance_account !== null ? finance_accounts()[$balance_account] : 'the fund balance') . ' would drop to ' . finance_peso(finance_from_cents($after['cents'])) . ' on ' . finance_format_date($after['date']) . ', because that money was already paid out. Cancel or correct the disbursements released from it first, or record the correct collection before cancelling this one.');
+        }
         $connection->prepare("UPDATE finance_transactions SET status = 'cancelled', status_before_cancel = :before, cancelled_by = :user, cancelled_at = NOW(), cancel_reason = :reason WHERE id = :id")->execute(['before' => $record['status'], 'user' => $user, 'reason' => $reason, 'id' => $id]);
         finance_audit($connection, $id, 'finance_cancelled', ['reference' => $reference, 'reason' => $reason, 'changes' => ['status' => ['old' => $record['status'], 'new' => 'cancelled']]]);
         $message = $reference . ' was cancelled. It stays on record and is excluded from all totals.';
@@ -107,6 +141,7 @@ try {
     if ($connection->inTransaction()) $connection->rollBack();
     flash('finance_error', $exception->getMessage());
 } finally {
+    if (in_array($action, ['approve', 'release', 'cancel'], true)) finance_cash_unlock($connection);
     // An upload that was not saved to a record is removed again (it was never referenced).
     if ($stored_file !== null && ($path = finance_attachment_path($stored_file)) !== null) @unlink($path);
 }

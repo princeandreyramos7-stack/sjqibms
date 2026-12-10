@@ -3,11 +3,11 @@ declare(strict_types=1);
 require_once __DIR__ . '/includes/inventory.php';
 inventory_require_view();
 $connection = db();
-$can_manage = inventory_can_manage();   // Health Workers: read-only, Medical items only
+$can_manage = inventory_can_manage();   // Health Workers: read-only, Medical items only; Treasurer: read-only, no Medical items
 if (!inventory_ready($connection)) { flash('inventory_error', 'Inventory needs its database tables first.'); redirect('inventory.php'); }
 $id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
 $inventory_item = $id ? inventory_find($connection, $id) : null;
-if ($inventory_item === null || (inventory_medical_only() && (int) $inventory_item['category_id'] !== (int) inventory_medical_category_id($connection))) { http_response_code(404); exit('Inventory item not found.'); }
+if ($inventory_item === null || !inventory_item_visible($connection, $inventory_item)) { http_response_code(404); exit('Inventory item not found.'); }
 
 $archived = $inventory_item['archived_at'] !== null;
 $muted = '<span class="activity-detail-muted">Not recorded</span>';

@@ -40,6 +40,10 @@ body.invp-page { margin: 0; background: #e9eeeb; color: #111; font-family: Arial
 .invp-subtotal td { border-bottom: .3mm solid #9aa5a0; font-weight: 700; }
 .invp-grand td { padding-top: 2.5mm; border-bottom: 0; border-top: .5mm double #153f35; font-size: 10pt; font-weight: 700; }
 .invp-col-item { width: 26%; }
+/* Physical count sheet: wide empty cells to write the counted quantity, condition and remarks by hand. */
+.invp-col-count { width: 11%; }
+.invp-col-remarks { width: 18%; }
+.invp-write { height: 9mm; border-left: .2mm solid #d5ddd9; }
 .invp-sub { display: block; color: #666; font-size: 7.5pt; }
 .invp-footnote { margin: 3mm 0 0; color: #555; font-size: 7.5pt; }
 .invp-signatures { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10mm; margin-top: 16mm; page-break-inside: avoid; break-inside: avoid; }
@@ -75,3 +79,13 @@ body.invp-page { margin: 0; background: #e9eeeb; color: #111; font-family: Arial
     .invp-table tr { page-break-inside: avoid; break-inside: avoid; }
     * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+/* Borrower's Slip (inventory_slip_print.php) */
+.invp-slip-details { width: 100%; margin: 0 0 4mm; border-collapse: collapse; font-size: 9.5pt; }
+.invp-slip-details th, .invp-slip-details td { padding: 1.4mm 2mm; border: .2mm solid #c9d3ce; text-align: left; vertical-align: top; }
+.invp-slip-details th { width: 24mm; background: #eef4f1; font-size: 8pt; font-weight: 700; white-space: nowrap; }
+.invp-slip-items .invp-write { height: 8mm; }
+.invp-slip-part { margin-top: 6mm; padding-top: 3mm; border-top: .3mm solid #9aa5a0; page-break-inside: avoid; break-inside: avoid; }
+.invp-slip-part h2 { margin: 0 0 2mm; color: #153f35; font-size: 10.5pt; }
+.invp-pledge { margin: 0; padding: 2.5mm 3mm; border: .3mm solid #153f35; border-radius: 1.5mm; font-size: 9.5pt; font-style: italic; }
+.invp-signatures-two { grid-template-columns: repeat(2, 1fr); gap: 18mm; margin-top: 12mm; }

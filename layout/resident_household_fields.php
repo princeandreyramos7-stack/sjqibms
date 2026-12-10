@@ -24,7 +24,8 @@ $household_modes = ['existing' => 'Assign to existing household', 'new' => 'Crea
     </div>
 
     <div class="resident-household-panel" data-household-panel="new">
-        <p class="resident-static">The resident will not be made Household Head automatically. Assign a head later from Manage Household Assignment.</p>
+        <div class="form-check mb-2"><input class="form-check-input" type="checkbox" id="new_household_head" name="new_household_head" value="1" <?= ($household['make_head'] ?? true) ? 'checked' : '' ?>><label class="form-check-label" for="new_household_head">Make this resident the head of the new household</label></div>
+        <p class="resident-static">Leave it ticked for someone starting their own household (a married child, or a person living alone: a one-person household is still included in relief and disaster records).</p>
         <div class="resident-grid">
             <div><label class="form-label" for="new_household_no">Household number</label><input class="form-control<?= $field_class('new_household_no') ?>" id="new_household_no" name="new_household_no" maxlength="50" value="<?= e($household['new']['household_no']) ?>" required><?= $field_error('new_household_no') ?></div>
             <div><label class="form-label" for="new_household_purok">Household Purok</label><select class="form-select<?= $field_class('new_household_purok') ?>" id="new_household_purok" name="new_household_purok" required><option value="">Select Purok</option><?php foreach (residents_purok_options() as $value => $label): ?><option value="<?= e((string) $value) ?>" <?= (string) $household['new']['purok'] === (string) $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select><?= $field_error('new_household_purok') ?></div>
@@ -34,7 +35,7 @@ $household_modes = ['existing' => 'Assign to existing household', 'new' => 'Crea
 
     <div class="resident-household-panel" data-household-panel="existing new">
         <div class="resident-grid">
-            <div><label class="form-label" for="relationship_to_head">Relationship to Household Head</label><select class="form-select<?= $field_class('relationship_to_head') ?>" id="relationship_to_head" name="relationship_to_head"><option value="">Not specified</option><?php foreach (residents_relationships() as $relationship): ?><option value="<?= e($relationship) ?>" <?= $household['relationship'] === $relationship ? 'selected' : '' ?>><?= e($relationship) ?></option><?php endforeach; ?></select><?= $field_error('relationship_to_head') ?></div>
+            <div><label class="form-label" for="relationship_to_head">Relationship to Household Head</label><select class="form-select<?= $field_class('relationship_to_head') ?>" id="relationship_to_head" name="relationship_to_head"><option value="">Not specified</option><?php foreach (residents_relationship_options(isset($resident) && is_array($resident) ? ($resident['sex'] ?? null) : null) as $relationship): ?><option value="<?= e($relationship) ?>" <?= $household['relationship'] === $relationship ? 'selected' : '' ?>><?= e($relationship) ?></option><?php endforeach; ?></select><?= $field_error('relationship_to_head') ?></div>
         </div>
     </div>
 

@@ -116,6 +116,7 @@ $stat_value = static fn (?int $value): string => $value === null ? '—' : numbe
             <a href="#highlights" data-nav-section>Highlights</a>
             <a href="#news" data-nav-section>News</a>
             <a href="#contact" data-nav-section>Contact</a>
+            <a class="landing-external-menu" href="https://hydrofilt.online/" target="_blank" rel="noopener noreferrer">HydroFilt ↗</a>
         </nav>
         <div class="landing-nav-actions">
             <?php if ($signed_in): ?>

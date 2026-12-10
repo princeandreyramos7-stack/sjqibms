@@ -9,7 +9,9 @@ $search = residents_collapse((string) ($_GET['q'] ?? ''));
 if (mb_strlen($search) > 100) $search = mb_substr($search, 0, 100);
 $purok_filter = residents_collapse((string) ($_GET['purok'] ?? ''));
 $occupancy_filter = (string) ($_GET['occupancy'] ?? '');
-if (!in_array($occupancy_filter, ['occupied', 'unoccupied'], true)) $occupancy_filter = '';
+$lifecycle = residents_household_lifecycle_ready($connection);
+// "closed" lists the closed (archived) households; every other choice lists open households only.
+if (!in_array($occupancy_filter, ['occupied', 'unoccupied', 'closed'], true) || ($occupancy_filter === 'closed' && !$lifecycle)) $occupancy_filter = '';
 
 // Filters are applied in SQL before counting and paging; occupancy is derived, never stored.
 $where = [];
@@ -23,7 +25,8 @@ if ($purok_filter !== '') { $where[] = 'h.purok = :purok'; $params['purok'] = $p
 // Safeguard: a Health Worker with assigned Puroks would see only households of those Puroks (they no longer open this page).
 [$scope_sql, $scope_params] = residents_purok_scope_sql($connection, 'h.purok');
 if ($scope_params !== []) { $where[] = $scope_sql; $params += $scope_params; }
-if ($occupancy_filter !== '') $where[] = ($occupancy_filter === 'occupied' ? '' : 'NOT ') . "EXISTS (SELECT 1 FROM resident_households rh_o INNER JOIN residents r_o ON r_o.id = rh_o.resident_id WHERE rh_o.household_id = h.id AND rh_o.is_primary = 1 AND rh_o.left_at IS NULL AND r_o.status = 'active')";
+if ($lifecycle) $where[] = $occupancy_filter === 'closed' ? 'h.closed_at IS NOT NULL' : 'h.closed_at IS NULL';
+if ($occupancy_filter === 'occupied' || $occupancy_filter === 'unoccupied') $where[] = ($occupancy_filter === 'occupied' ? '' : 'NOT ') . "EXISTS (SELECT 1 FROM resident_households rh_o INNER JOIN residents r_o ON r_o.id = rh_o.resident_id WHERE rh_o.household_id = h.id AND rh_o.is_primary = 1 AND rh_o.left_at IS NULL AND r_o.status = 'active')";
 $where_sql = $where === [] ? '' : ' WHERE (' . implode(') AND (', $where) . ')';
 
 $count = $connection->prepare('SELECT COUNT(*) FROM households h' . $where_sql);
@@ -31,7 +34,7 @@ $count->execute($params);
 $total = (int) $count->fetchColumn();
 $total_pages = max(1, (int) ceil($total / $per_page));
 $page = max(1, min($total_pages, (int) ($_GET['page'] ?? 1)));
-$statement = $connection->prepare('SELECT h.id, h.household_no, h.purok, h.address, h.household_head_resident_id, hr.first_name, hr.middle_name, hr.last_name, hr.suffix, ' . households_active_members_sql() . ' AS active_members FROM households h LEFT JOIN residents hr ON hr.id = h.household_head_resident_id' . $where_sql . ' ORDER BY h.household_no ASC, h.id ASC LIMIT :limit OFFSET :offset');
+$statement = $connection->prepare('SELECT h.id, h.household_no, h.purok, h.address, h.household_head_resident_id' . ($lifecycle ? ', h.closed_at' : '') . ', hr.first_name, hr.middle_name, hr.last_name, hr.suffix, ' . households_active_members_sql() . ' AS active_members FROM households h LEFT JOIN residents hr ON hr.id = h.household_head_resident_id' . $where_sql . ' ORDER BY h.household_no ASC, h.id ASC LIMIT :limit OFFSET :offset');
 foreach ($params as $key => $value) $statement->bindValue($key, $value);
 $statement->bindValue('limit', $per_page, PDO::PARAM_INT);
 $statement->bindValue('offset', ($page - 1) * $per_page, PDO::PARAM_INT);
@@ -48,8 +51,10 @@ $head_name = static fn (array $row): string => $row['household_head_resident_id'
 $delete_button = static function (array $row) use ($can_manage, $connection): string {
     if (!$can_manage) return '';
     $form = '<form method="post" action="household_delete.php" class="doc-action-form">' . csrf_field() . '<input type="hidden" name="id" value="' . e((string) $row['id']) . '">';
-    // A household that cannot be deleted posts without a confirmation; the page then shows why and what to do instead.
-    if (!households_can_delete($connection, $row)) return $form . '<button class="btn btn-sm btn-outline-danger" type="submit">Delete</button></form>';
+    // A household that cannot be deleted (for example an occupied one) opens a dialog with the reason at once; its
+    // Delete button stays disabled, and household_delete.php refuses it anyway.
+    $reason = households_delete_block_reason($connection, $row);
+    if ($reason !== null) return $form . households_delete_blocked_button($row, $reason, 'btn btn-sm btn-outline-danger') . '</form>';
     return $form . '<button class="btn btn-sm btn-outline-danger" type="submit" data-form-confirm="custom" data-dialog-heading="Delete this household?" data-dialog-message="' . e('Household ' . $row['household_no'] . ' has no members or records. It will be removed; the deletion is kept in the audit log.') . '" data-dialog-confirm="Delete Household" data-dialog-dismiss="Cancel" data-dialog-danger="true">Delete</button></form>';
 };
 $first_shown = $total === 0 ? 0 : ($page - 1) * $per_page + 1;
@@ -72,7 +77,7 @@ $render_results = static function () use ($records, $any_households, $first_show
                             <td class="household-address"><?= e($record['address']) ?></td>
                             <td><?= $head_name($record) ?></td>
                             <td><?= e((string) $record['active_members']) ?></td>
-                            <td><?= households_occupancy_badge((int) $record['active_members']) ?></td>
+                            <td><?= households_is_closed($record) ? households_closed_badge() : households_occupancy_badge((int) $record['active_members']) ?></td>
                             <td><div class="management-actions"><a class="btn btn-sm btn-outline-primary" href="household_view.php?id=<?= e((string) $record['id']) ?>">View</a><?php if ($can_manage): ?><a class="btn btn-sm btn-outline-primary" href="household_form.php?id=<?= e((string) $record['id']) ?>">Edit</a><?php endif; ?><?= $delete_button($record) ?></div></td>
                         </tr>
                     <?php endforeach; ?>
@@ -82,7 +87,7 @@ $render_results = static function () use ($records, $any_households, $first_show
             <ul class="resident-cards">
                 <?php foreach ($records as $record): ?>
                     <li class="resident-card">
-                        <div class="resident-card-top"><strong><?= e($record['household_no']) ?></strong><?= households_occupancy_badge((int) $record['active_members']) ?></div>
+                        <div class="resident-card-top"><strong><?= e($record['household_no']) ?></strong><?= households_is_closed($record) ? households_closed_badge() : households_occupancy_badge((int) $record['active_members']) ?></div>
                         <p><?= e($record['purok']) ?> · <?= e($record['address']) ?></p>
                         <p>Head: <?= $head_name($record) ?> · <?= e((string) $record['active_members']) ?> active member<?= (int) $record['active_members'] === 1 ? '' : 's' ?></p>
                         <div class="management-actions"><a class="btn btn-sm btn-outline-primary" href="household_view.php?id=<?= e((string) $record['id']) ?>">View</a><?php if ($can_manage): ?><a class="btn btn-sm btn-outline-primary" href="household_form.php?id=<?= e((string) $record['id']) ?>">Edit</a><?php endif; ?><?= $delete_button($record) ?></div>
@@ -147,6 +152,7 @@ require __DIR__ . '/layout/header.php';
                     <option value="">All</option>
                     <option value="occupied" <?= $occupancy_filter === 'occupied' ? 'selected' : '' ?>>Occupied</option>
                     <option value="unoccupied" <?= $occupancy_filter === 'unoccupied' ? 'selected' : '' ?>>Unoccupied</option>
+                    <?php if ($lifecycle): ?><option value="closed" <?= $occupancy_filter === 'closed' ? 'selected' : '' ?>>Closed (archived)</option><?php endif; ?>
                 </select>
             </div>
             <div class="activity-filter-actions">

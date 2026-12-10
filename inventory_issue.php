@@ -9,7 +9,7 @@ if (!inventory_ready($connection) || !inventory_borrowing_ready($connection)) { 
 // Stock rule is applied afterwards.
 $id = filter_var($_GET['id'] ?? $_POST['id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
 $inv = inventory_find($connection, $id);
-if ($inv === null) { http_response_code(404); exit('Inventory item not found.'); }
+inventory_require_item_visible($connection, $inv);   // Treasurer: no Medical items
 if (!inventory_can_issue($inv)) { flash('inventory_error', $inv['item_code'] . ' cannot be issued (only supplies with stock on hand can be issued).'); redirect('inventory_view.php?id=' . $id); }
 
 $values = ['quantity' => '1', 'recipient' => '', 'reason' => ''];

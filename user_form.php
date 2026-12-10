@@ -144,8 +144,8 @@ require __DIR__ . '/layout/header.php';
         <?php elseif ($show_resident): ?>
             <?php $rv = static fn (string $f): string => (string) ($resident_values[$f] ?? ''); $hw_required = !$is_edit; ?>
             <fieldset class="resident-section" data-hw-resident<?= !$is_edit && !in_array($values['role'], users_resident_staff_roles(), true) ? ' hidden' : '' ?>>
-                <legend>Resident Details (Health Worker and Treasurer)</legend>
-                <p class="resident-static">Health Workers and the Treasurer live in the barangay too, so the account is also their resident profile (My Household; for Health Workers also Document Requests and Disaster Info). The account name is taken from these details. If they are already in the Residents list with the same name and birthdate, that profile is linked instead of making a new one.<?= $is_edit ? ' Leave blank to fill in later.' : '' ?></p>
+                <legend>Resident Details (Health Worker)</legend>
+                <p class="resident-static">Health Workers live in the barangay too, so the account is also their resident profile (My Household, Document Requests and Disaster Info). The account name is taken from these details. If they are already in the Residents list with the same name and birthdate, that profile is linked instead of making a new one.<?= $is_edit ? ' Leave blank to fill in later.' : '' ?></p>
                 <div class="resident-grid">
                     <div><label class="form-label" for="first_name">First name <span class="resident-required" aria-hidden="true">*</span></label><input class="form-control<?= $field_class('first_name') ?>" id="first_name" name="first_name" maxlength="80" value="<?= e($rv('first_name')) ?>" <?= $hw_required ? 'required' : '' ?> data-summary-label="First name"><?= $field_error('first_name') ?></div>
                     <div><label class="form-label" for="middle_name">Middle name</label><input class="form-control<?= $field_class('middle_name') ?>" id="middle_name" name="middle_name" maxlength="80" value="<?= e($rv('middle_name')) ?>" data-summary-label="Middle name"><?= $field_error('middle_name') ?></div>

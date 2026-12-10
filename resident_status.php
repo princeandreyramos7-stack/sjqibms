@@ -37,6 +37,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($input['reverified'] !== '1') $errors['reverified'] = 'Confirm that identity and residency were re-verified.';
             if (mb_strlen($input['verification_details']) < 10 || mb_strlen($input['verification_details']) > 500) $errors['verification_details'] = 'Describe the re-verification (10 to 500 characters).';
         }
+        // A Household Head cannot become Moved / Deceased / Inactive while heading an open household: transfer the head
+        // role first, or close the household when the head is its only member (Households → Close Household).
+        if (!isset($errors['new_status']) && in_array($to, ['moved', 'deceased', 'inactive'], true) && ($headed = residents_headed_household($connection, $id)) !== null) {
+            $errors['new_status'] = (int) $headed['others'] > 0
+                ? 'This resident is the Household Head of ' . $headed['household_no'] . ', where ' . $headed['others'] . ' other member' . ((int) $headed['others'] === 1 ? '' : 's') . ' still live. Transfer the head role first (Households → ' . $headed['household_no'] . ' → Transfer Head Role), then change the status.'
+                : 'This resident is the only member and Household Head of ' . $headed['household_no'] . '. Close the household first (Households → ' . $headed['household_no'] . ' → Close Household), then change the status.';
+            $head_block_household = (int) $headed['id'];
+        }
         if ($form_error !== null || $errors !== []) throw new RuntimeException('');
 
         $update = $connection->prepare('UPDATE residents SET status = :to WHERE id = :id AND status = :from');
@@ -46,7 +54,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($effective !== null) {
             // Moved/Deceased: close the current primary membership as history and release any Household Head designation. No replacement head is chosen.
             $details['effective_date'] = $input['effective_date'];
-            $details += residents_close_membership($connection, $id, $input['effective_date']);
+            $details += residents_close_membership($connection, $id, $input['effective_date'], residents_status_labels()[$to]);
         }
         if ($reactivation) $details['reverification'] = $input['verification_details'];
         // Moved, Deceased or Inactive: the linked login account is suspended so it can no longer sign in to the Resident
@@ -87,6 +95,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $resident = residents_find($connection, $id) ?? $resident;
 }
 $is_departed = in_array($resident['status'], $departed, true);
+$head_block_household = $head_block_household ?? null;
 $membership = residents_current_membership($connection, $id);
 $field_class = static fn (string $field): string => isset($errors[$field]) ? ' is-invalid' : '';
 $field_error = static fn (string $field): string => isset($errors[$field]) ? '<div class="invalid-feedback">' . e($errors[$field]) . '</div>' : '';
@@ -106,7 +115,7 @@ require __DIR__ . '/layout/header.php';
             <legend>Status Change</legend>
             <div class="resident-grid">
                 <div><span class="form-label d-block">Current status</span><p class="resident-static"><?= residents_status_badge($resident['status']) ?></p></div>
-                <div><label class="form-label" for="new_status">New status</label><select class="form-select<?= $field_class('new_status') ?>" id="new_status" name="new_status" required data-status-select><option value="">Select new status</option><?php foreach (residents_status_labels() as $value => $label): if ($value === $resident['status']) continue; ?><option value="<?= e($value) ?>" <?= $input['new_status'] === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select><?= $field_error('new_status') ?></div>
+                <div><label class="form-label" for="new_status">New status</label><select class="form-select<?= $field_class('new_status') ?>" id="new_status" name="new_status" required data-status-select><option value="">Select new status</option><?php foreach (residents_status_labels() as $value => $label): if ($value === $resident['status']) continue; ?><option value="<?= e($value) ?>" <?= $input['new_status'] === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select><?= $field_error('new_status') ?><?php if ($head_block_household): ?><a class="activity-detail-link" href="household_view.php?id=<?= e((string) $head_block_household) ?>">Open the household (Transfer Head Role or Close Household)</a><?php endif; ?></div>
                 <div class="resident-grid-full"><label class="form-label" for="reason">Reason</label><textarea class="form-control<?= $field_class('reason') ?>" id="reason" name="reason" rows="3" minlength="10" maxlength="500" required><?= e($input['reason']) ?></textarea><?= $field_error('reason') ?></div>
             </div>
         </fieldset>

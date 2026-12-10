@@ -16,7 +16,7 @@ $action = (string) ($_POST['action'] ?? '');
 try {
     $connection->beginTransaction();
     $item = inventory_find($connection, $id, true);
-    if ($item === null) throw new RuntimeException('The item no longer exists.');
+    if ($item === null || !inventory_item_visible($connection, $item)) throw new RuntimeException('The item no longer exists.');
     if ($action === 'archive') {
         if ($item['archived_at'] !== null) throw new RuntimeException('This item is already archived.');
         if (inventory_borrowed_out($connection, $id) > 0) throw new RuntimeException($item['item_code'] . ' has items that are still borrowed. Record their return before archiving.');

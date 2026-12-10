@@ -1,8 +1,8 @@
 // Relief & Assistance form (assistance_form.php). The server validates everything again; without JavaScript every field
 // stays visible and usable except the beneficiary search.
 //   * Record as: Given now (date cannot be in the future, "Received by" required) or Scheduled.
-//   * Beneficiary: All residents, PWD or Solo Parent (everyone in the group, shown as a list — they become Scheduled records to
-//     claim), or One resident / Household (search the whole barangay; the Purok is an optional filter). The lists are served by
+//   * Beneficiary: All residents, All households, PWD, Solo Parent or Senior Citizens (everyone in the group, shown as a
+//     list — they become one payout of Scheduled records to claim), or One resident / Household (search the whole barangay; the Purok is an optional filter). The lists are served by
 //     assistance_beneficiary_lookup.php. Picking one fills "Received by".
 //   * Form of assistance: Cash shows the amount; In-kind shows the Inventory item lines. The disbursement link is shown for
 //     cash from the Barangay Fund; "Source details" for the source Other.
@@ -59,7 +59,15 @@
     // Form of assistance, source and disbursement link.
     const formChoice = () => { const fixed = $('[data-ast-form-fixed]'); if (fixed) return fixed.value; const radio = $$('[data-ast-form-choice]').find((r) => r.checked); return radio ? radio.value : ''; };
     const sourceValue = () => { const fixed = $('[data-ast-source-fixed]'); if (fixed) return fixed.value; const select = $('[data-ast-source]'); return select ? select.value : ''; };
-    // Category vs form: a gentle reminder only (the server accepts any combination).
+    // Cash from the Barangay Fund with no disbursement (DV) chosen: a reminder only (it can be linked later).
+    const financeSelect = $('#finance_transaction_id');
+    const dvHint = $('[data-ast-dv-hint]');
+    const syncDvHint = () => {
+        if (!dvHint || !financeSelect) return;
+        dvHint.hidden = !(formChoice() === 'cash' && sourceValue() === 'barangay_fund' && !financeSelect.disabled && financeSelect.value === '');
+    };
+    if (financeSelect) financeSelect.addEventListener('change', syncDvHint);
+    // Category vs form: a gentle reminder only (the server refuses only Cash Assistance as items and cash from Inventory).
     const category = $('[data-ast-category]');
     const categoryHint = $('[data-ast-category-hint]');
     const syncCategoryHint = () => {
@@ -79,6 +87,7 @@
         show($('[data-ast-cash-block]'), kind === 'cash');
         show($('[data-ast-items-block]'), kind === 'in_kind');
         show($('[data-ast-finance-block]'), kind === 'cash' && sourceValue() === 'barangay_fund');
+        syncDvHint();
         if (details) {
             const other = ['donation', 'ngo', 'other'].includes(sourceValue());   // donor / NGO / other giver required
             details.hidden = !(other || (detailsInput && detailsInput.value.trim() !== ''));
@@ -139,13 +148,18 @@
         const change = picker.querySelector('[data-ast-change]');
         const queryLabel = form.querySelector('[data-ast-query-label]');
         const defaultHint = 'Choose who receives it, then pick the name from the list.';
-        // Beneficiary buttons: All residents, PWD, Solo Parent (residents) or Household.
+        // Beneficiary buttons: the payout groups (All residents, All households, PWD, Solo Parent, Senior Citizens), One
+        // resident or Household.
         const choice = () => ($$('[data-ast-type]').find((radio) => radio.checked) || { value: 'resident' }).value;
-        const type = () => (choice() === 'household' ? 'household' : 'resident');
-        // Groups (everyone receives it): All residents, PWD, Solo Parent. The lookup narrows by PWD / Solo Parent only.
-        const isGroup = () => ['all', 'pwd', 'solo_parent'].includes(choice());
-        const group = { get value() { return ['pwd', 'solo_parent'].includes(choice()) ? choice() : ''; } };
-        const labels = { all: 'Resident ', resident: 'Resident ', pwd: 'PWD ', solo_parent: 'Solo Parent ', household: 'Household ' };
+        const type = () => (['household', 'households'].includes(choice()) ? 'household' : 'resident');
+        // Groups (everyone receives it). The lookup narrows by PWD / Solo Parent / Senior Citizen or an added sector
+        // such as 4P's (sector_<id>, named on its button).
+        const isGroup = () => !['resident', 'household'].includes(choice());
+        const isSector = () => choice().startsWith('sector_');
+        const sectorName = () => { const radio = $$('[data-ast-type]').find((item) => item.checked); return radio ? radio.closest('label').textContent.trim() : ''; };
+        const group = { get value() { return ['pwd', 'solo_parent', 'senior'].includes(choice()) || isSector() ? choice() : ''; } };
+        const labels = { all: 'Resident ', resident: 'Resident ', pwd: 'PWD ', solo_parent: 'Solo Parent ', senior: 'Senior Citizen ', household: 'Household ', households: 'Household ' };
+        const groupNouns = { all: 'residents', households: 'households', pwd: 'PWD', solo_parent: 'Solo Parent', senior: 'Senior Citizens' };
         // PWD / Solo Parent: everyone in the group receives it — no name to pick; the list of recipients is shown instead,
         // and each person is recorded as the receiver of their own record.
         const searchBox = picker.querySelector('[data-ast-search-box]');
@@ -236,7 +250,7 @@
             ids.resident.value = type() === 'resident' ? String(item.id) : '';
             ids.household.value = type() === 'household' ? String(item.id) : '';
             selected.querySelector('[data-ast-name]').textContent = item.name;
-            selected.querySelector('[data-ast-meta]').textContent = item.meta;
+            selected.querySelector('[data-ast-meta]').textContent = item.claimed ? `${item.meta} · ${item.claimed}` : item.meta;
             const tags = badges(item.groups);
             selected.querySelector('[data-ast-tags]').replaceChildren(...(tags.length ? tags : [general()]));
             selected.classList.remove('is-empty');
@@ -262,7 +276,8 @@
             if (purok.value === '') { results.replaceChildren(); close(); return; }
             const current = ++sequence;
             try {
-                const response = await fetch(`assistance_beneficiary_lookup.php?type=${encodeURIComponent(type())}&purok=${encodeURIComponent(purok.value)}&group=${encodeURIComponent(group.value)}&q=${encodeURIComponent(term)}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+                const incidentField = form.querySelector('#incident_id');
+                const response = await fetch(`assistance_beneficiary_lookup.php?type=${encodeURIComponent(type())}&purok=${encodeURIComponent(purok.value)}&group=${encodeURIComponent(group.value)}&q=${encodeURIComponent(term)}&incident=${encodeURIComponent(incidentField ? incidentField.value : '')}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
                 const data = response.ok ? await response.json() : { results: [] };
                 if (current !== sequence) return;
                 const items = Array.isArray(data.results) ? data.results : [];
@@ -271,9 +286,15 @@
                 const who = data.group ? ` (${data.group})` : '';
                 const noun = type() === 'household' ? 'household' : 'resident';
                 if (isGroup()) {
-                    const label = data.group || 'residents';
+                    const label = groupNouns[choice()] || (isSector() ? sectorName() : 'residents');
                     bulkTotal = total;
-                    bulkText = total === 0 ? `No residents are recorded as ${label} in ${place}. Tick ${label} under Sector on the resident profiles first.` : `Will receive: all ${total} ${label} in ${place}.`;
+                    const minors = choice() === 'all' ? (Number(data.minors) || 0) : 0;
+                    const none = {
+                        all: `There are no active residents in ${place}.`,
+                        households: `There are no open households with active members in ${place}.`,
+                        senior: `No active residents aged 60 or above are recorded in ${place}. Check the birth dates on the resident profiles.`,
+                    }[choice()] || `No residents are recorded as ${label} in ${place}. Tick ${label} under Sector on the resident profiles first.`;
+                    bulkText = total === 0 ? none : `Will receive: all ${total} ${label} in ${place}.${minors > 0 ? ` This includes ${minors} below 18 years old (children); you will be asked to confirm.` : ''}${choice() === 'households' ? ' Households that already received it for the same incident or purpose are left out when saved.' : ''}`;
                     renderCount();
                     bulkNames.replaceChildren(...items.map((item) => {
                         const li = document.createElement('li');
@@ -303,6 +324,8 @@
                     const meta = document.createElement('span');
                     meta.textContent = item.meta;
                     button.append(name, meta);
+                    // Household already served for the chosen incident: shown in the list (the server refuses a second claim).
+                    if (item.claimed) { const claimed = document.createElement('span'); claimed.className = 'ast-claimed'; claimed.textContent = item.claimed; button.append(claimed); }
                     button.addEventListener('click', () => choose(item));
                     return button;
                 }), ...(total > items.length ? [note(`Showing the first ${items.length} of ${total}. Type a name to find others.`)] : []));
@@ -321,7 +344,7 @@
         // PWD / Solo Parent: every Purok at once (the Purok can still narrow it); All residents / Household: pick a Purok.
         $$('[data-ast-type]').forEach((radio) => radio.addEventListener('change', () => {
             clear();
-            if (queryLabel) queryLabel.firstChild.textContent = labels[choice()] || 'Resident ';
+            if (queryLabel) queryLabel.firstChild.textContent = labels[choice()] || (isSector() ? `${sectorName()} ` : 'Resident ');
             if (purok.value === '') purok.value = 'all';
             syncGroupMode();
             onPurok();

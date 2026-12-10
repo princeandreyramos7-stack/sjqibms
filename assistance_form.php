@@ -89,9 +89,9 @@ require __DIR__ . '/layout/header.php';
     <a class="announcement-back" href="<?= e($back) ?>" data-form-confirm="custom" data-dialog-heading="Discard changes?" data-dialog-message="Are you sure you want to leave this form? Any unsaved changes will be lost." data-dialog-confirm="Discard Changes" data-dialog-danger="true"><span aria-hidden="true">&larr;</span> Back</a>
     <div class="page-heading"><div>
         <h1><?= $is_edit ? 'Edit ' . e($entry['reference_no']) : 'Give Assistance' ?></h1>
-        <p><?php if ($limited): ?>This record is Given. Only its details can be changed; to change the beneficiary, item, quantity or amount, void it and record it again.<?php elseif ($is_edit): ?>This record is Scheduled. Everything can still be changed; nothing is deducted from Inventory until it is marked as Given.<?php else: ?>Record relief or assistance for all residents, PWD, Solo Parents or a household. The reference number (AST-<?= e(date('Y')) ?>-####) is assigned on save.<?php endif; ?></p>
+        <p><?php if ($limited): ?>This record is Given. Only its details can be changed; to change the beneficiary, item, quantity or amount, void it and record it again.<?php elseif ($is_edit): ?>This record is Scheduled. Everything can still be changed; nothing is deducted from Inventory until it is marked as Given.<?php else: ?>Record relief or assistance for all residents, all households, PWD, Solo Parents, Senior Citizens or one household. The reference number (AST-<?= e(date('Y')) ?>-####) is assigned on save.<?php endif; ?></p>
     </div></div>
-    <?php if ($form_error !== null): ?><div class="alert alert-danger" role="alert"><?= e($form_error) ?></div><?php elseif ($errors !== []): ?><div class="alert alert-danger" role="alert"><?= isset($errors['confirm_duplicate']) && count($errors) === 1 ? 'This beneficiary already has a similar record. Please confirm below.' : 'Please correct the highlighted fields.' ?></div><?php endif; ?>
+    <?php if ($form_error !== null): ?><div class="alert alert-danger" role="alert"><?= e($form_error) ?></div><?php elseif ($errors !== []): ?><div class="alert alert-danger" role="alert"><?= array_diff_key($errors, ['confirm_duplicate' => true, 'confirm_minors' => true]) === [] ? 'Please confirm below before saving.' : 'Please correct the highlighted fields.' ?></div><?php endif; ?>
     <form method="post" data-ast-form data-ast-limited="<?= $limited ? '1' : '0' ?>">
         <?= csrf_field() ?>
         <?php if ($is_edit): ?><input type="hidden" name="id" value="<?= e((string) $entry['id']) ?>"><input type="hidden" name="form_updated_at" value="<?= e($entry['updated_at']) ?>"><?php else: ?><input type="hidden" name="form_token" value="<?= e($form_token) ?>"><?php endif; ?>
@@ -103,7 +103,7 @@ require __DIR__ . '/layout/header.php';
                 <label class="ast-choice"><input type="radio" name="record_as" value="given" <?= $values['record_as'] === 'given' ? 'checked' : '' ?> data-ast-record-as> <span><strong>Given now</strong><small>Items are deducted from Inventory today.</small></span></label>
                 <label class="ast-choice"><input type="radio" name="record_as" value="scheduled" <?= $values['record_as'] === 'scheduled' ? 'checked' : '' ?> data-ast-record-as> <span><strong>Scheduled</strong><small>Planned; nothing is deducted until it is marked as Given.</small></span></label>
             </div>
-            <p class="drr-hint" data-ast-group-note hidden>All residents, PWD and Solo Parent are recorded as Scheduled (a payout list). Mark each person as Given on the Claim List when they claim it.</p>
+            <p class="drr-hint" data-ast-group-note hidden>A whole group (All residents, All households, PWD, Solo Parent, Senior Citizens) is recorded as Scheduled: one payout with a record for each. Mark each one as Given on the Claim List when they claim it.</p>
         </fieldset>
         <?php endif; ?>
 
@@ -115,7 +115,7 @@ require __DIR__ . '/layout/header.php';
             <?php else: ?>
                 <span class="form-label d-block">Beneficiary <span class="resident-required" aria-hidden="true">*</span></span>
                 <div class="ast-choice-row" role="radiogroup" aria-label="Beneficiary">
-                    <?php foreach (['all' => 'All residents', 'pwd' => 'PWD', 'solo_parent' => 'Solo Parent', 'resident' => 'One resident', 'household' => 'Household'] as $choice_value => $choice_label): if ($choice_value === 'resident' && $values['beneficiary_choice'] !== 'resident') continue;   // only for a link or record made for one resident ?>
+                    <?php foreach (assistance_payout_groups() + ['resident' => 'One resident', 'household' => 'Household'] as $choice_value => $choice_label): if ($choice_value === 'resident' && $values['beneficiary_choice'] !== 'resident') continue;   // only for a link or record made for one resident ?>
                         <label class="ast-choice is-compact"><input type="radio" name="beneficiary_type" value="<?= e($choice_value) ?>" <?= $values['beneficiary_choice'] === $choice_value ? 'checked' : '' ?> data-ast-type> <span><strong><?= e($choice_label) ?></strong></span></label>
                     <?php endforeach; ?>
                 </div>
@@ -127,11 +127,11 @@ require __DIR__ . '/layout/header.php';
                         <button class="btn btn-sm btn-outline-secondary" type="button" data-ast-change <?= $selected ? '' : 'hidden' ?>>Change</button>
                     </div>
                     <div data-ast-search <?= $selected ? 'hidden' : '' ?>>
-                        <?php $by_group = in_array($values['beneficiary_choice'], ['all', 'pwd', 'solo_parent'], true); ?>
+                        <?php $by_group = array_key_exists($values['beneficiary_choice'], assistance_payout_groups()); ?>
                         <div class="drr-search-grid">
                             <div><label class="form-label" for="ast-purok">Purok <span class="resident-required" aria-hidden="true">*</span></label><select class="form-select<?= $field_class('beneficiary') ?>" id="ast-purok" name="group_purok" data-ast-purok data-summary-skip><option value="">Select Purok</option><option value="all" <?= $values['group_purok'] === 'all' || $values['group_purok'] === '' ? 'selected' : '' ?> data-ast-all-puroks>All Puroks</option><?php foreach (disaster_vulnerable_puroks($connection) as $purok_value): ?><option value="<?= e($purok_value) ?>" <?= $values['group_purok'] === (string) $purok_value ? 'selected' : '' ?>><?= e(residents_purok_label($purok_value)) ?></option><?php endforeach; ?></select></div>
                             <div class="drr-search-box" data-ast-search-box>
-                                <label class="form-label" for="ast-query" data-ast-query-label><?= ['household' => 'Household', 'pwd' => 'PWD', 'solo_parent' => 'Solo Parent'][$values['beneficiary_choice']] ?? 'Resident' ?> <span class="resident-required" aria-hidden="true">*</span></label>
+                                <label class="form-label" for="ast-query" data-ast-query-label><?= ['household' => 'Household', 'households' => 'Household', 'pwd' => 'PWD', 'solo_parent' => 'Solo Parent', 'senior' => 'Senior Citizen'][$values['beneficiary_choice']] ?? assistance_sector_groups()[$values['beneficiary_choice']] ?? 'Resident' ?> <span class="resident-required" aria-hidden="true">*</span></label>
                                 <input class="form-control<?= $field_class('beneficiary') ?>" type="search" id="ast-query" placeholder="Type a name, or click to see the list" autocomplete="off" maxlength="100" data-ast-query data-summary-skip aria-controls="ast-list" aria-expanded="false">
                                 <div class="case-lookup-results drr-dropdown" id="ast-list" role="listbox" aria-label="Beneficiaries" data-ast-results hidden></div>
                             </div>
@@ -201,7 +201,7 @@ require __DIR__ . '/layout/header.php';
 
             <div class="ast-block" data-ast-finance-block>
                 <div class="resident-grid">
-                    <div><label class="form-label" for="finance_transaction_id">Financial record (disbursement)</label><select class="form-select<?= $field_class('finance_transaction_id') ?>" id="finance_transaction_id" name="finance_transaction_id" data-summary-label="Disbursement"><option value="">Not linked yet</option><?php foreach ($finance_options as $option): ?><option value="<?= e((string) $option['id']) ?>" <?= $val('finance_transaction_id') === (string) $option['id'] ? 'selected' : '' ?>><?= e($option['reference_no']) ?> · <?= e($option['release_date'] ? disaster_format_date($option['release_date']) : '') ?> · <?= e(assistance_peso($option['amount'])) ?> (<?= e(assistance_peso($option['remaining'])) ?> not yet linked)</option><?php endforeach; ?></select><div class="form-text">For cash from the Barangay Fund: the released disbursement (DV) in Financial Management that paid it. Optional; it can be linked later.</div><?= $field_error('finance_transaction_id') ?></div>
+                    <div><label class="form-label" for="finance_transaction_id">Financial record (disbursement)</label><select class="form-select<?= $field_class('finance_transaction_id') ?>" id="finance_transaction_id" name="finance_transaction_id" data-summary-label="Disbursement"><option value="">Not linked yet</option><?php foreach ($finance_options as $option): ?><option value="<?= e((string) $option['id']) ?>" <?= $val('finance_transaction_id') === (string) $option['id'] ? 'selected' : '' ?>><?= e($option['reference_no']) ?> · <?= e($option['release_date'] ? disaster_format_date($option['release_date']) : '') ?> · <?= e(assistance_peso($option['amount'])) ?> (<?= e(assistance_peso($option['remaining'])) ?> not yet linked)</option><?php endforeach; ?></select><div class="form-text">For cash from the Barangay Fund: the released disbursement (DV) in Financial Management that paid it. It can be linked later.</div><div class="form-text ast-mismatch" data-ast-dv-hint hidden>Reminder: every cash release from the Barangay Fund should have its DV. Without it, this record is listed under "No DV linked" until it is linked.</div><?= $field_error('finance_transaction_id') ?></div>
                 </div>
             </div>
             <div class="resident-grid">
@@ -225,6 +225,12 @@ require __DIR__ . '/layout/header.php';
             </div>
         </fieldset>
 
+        <?php if (isset($errors['confirm_minors']) || $values['confirm_minors']): ?>
+            <div class="dashboard-status warning drr-duplicate" role="alert">
+                <?php if (isset($errors['confirm_minors'])): ?><p><?= e($errors['confirm_minors']) ?></p><?php endif; ?>
+                <label class="form-check"><input class="form-check-input" type="checkbox" name="confirm_minors" value="1" <?= $values['confirm_minors'] ? 'checked' : '' ?>> <span class="form-check-label">Include the residents below 18 years old</span></label>
+            </div>
+        <?php endif; ?>
         <?php if (isset($errors['confirm_duplicate']) || $values['confirm_duplicate']): ?>
             <div class="dashboard-status warning drr-duplicate" role="alert">
                 <?php if (isset($errors['confirm_duplicate'])): ?><p><?= e($errors['confirm_duplicate']) ?></p><?php endif; ?>

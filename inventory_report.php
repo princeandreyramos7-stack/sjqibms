@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__ . '/includes/inventory.php';
-inventory_require_manage();
+inventory_require_report();   // System Administrator; Treasurer without Medical items (inventory_list_where)
 $connection = db();
 if (!inventory_ready($connection)) { flash('inventory_error', 'Inventory needs its database tables first.'); redirect('inventory.php'); }
 
@@ -16,6 +16,7 @@ $tracking = inventory_borrowing_ready($connection);
 $groups = [];
 foreach ($rows as $row) $groups[$row['category_name']][] = $row;
 $categories = inventory_list($connection, 'categories', $state['category']);
+if (inventory_hide_medical()) $categories = array_values(array_filter($categories, static fn (array $row): bool => (int) $row['id'] !== (int) inventory_medical_category_id($connection)));
 $locations = inventory_list($connection, 'locations', $state['location']);
 $summary = inventory_filter_summary($connection, $state, $dates);
 $carried = array_filter(['status' => $state['status'], 'condition' => $state['condition'], 'q' => $state['q'], 'expiring' => $state['expiring'] ? '1' : '', 'sort' => $state['sort'] === 'code' ? '' : $state['sort'], 'dir' => $state['dir'] === 'asc' ? '' : $state['dir']], static fn ($v): bool => $v !== '');
@@ -49,7 +50,7 @@ $auto_print = ($_GET['print'] ?? '') === '1';
     </form>
     <div class="invp-actions">
         <a href="inventory.php">&larr; Inventory</a>
-        <a href="inventory_labels.php?<?= e(inventory_query_string($state)) ?>">Label Sheet</a>
+        <?php if (inventory_can_manage()): ?><a href="inventory_labels.php?<?= e(inventory_query_string($state)) ?>">Label Sheet</a><?php endif; ?>
         <button class="is-primary" type="button" data-print>Print / Save as PDF</button>
     </div>
     <?php if ($carried !== []): ?><p class="invp-note">Also using the filters chosen on the Inventory list. <a href="<?= e($clear_extra) ?>">Remove them</a></p><?php endif; ?>

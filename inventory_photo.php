@@ -8,8 +8,8 @@ $connection = db();
 // never from the request, and the type is re-checked before sending.
 $id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
 $item = $id && inventory_ready($connection) ? inventory_find($connection, $id) : null;
-// Health Workers: Medical items only.
-if ($item && inventory_medical_only() && (int) $item['category_id'] !== (int) inventory_medical_category_id($connection)) $item = null;
+// Health Workers: Medical items only; Treasurer: no Medical items.
+if ($item && !inventory_item_visible($connection, $item)) $item = null;
 $path = $item ? inventory_photo_path($item['photo_filename']) : null;
 if ($path === null) { http_response_code(404); exit('Photo not found.'); }
 $mime = (string) (new finfo(FILEINFO_MIME_TYPE))->file($path);

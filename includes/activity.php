@@ -33,6 +33,8 @@ function activity_definitions(): array
         'household_created'              => ['label' => 'created a household',                    'module' => 'households'],
         'household_updated'              => ['label' => 'updated a household',                    'module' => 'households'],
         'household_head_changed'         => ['label' => 'changed a household head',               'module' => 'households'],
+        'household_closed'               => ['label' => 'closed a household (archived)',          'module' => 'households'],
+        'household_reopened'             => ['label' => 'reopened a closed household',            'module' => 'households'],
         'household_deleted'              => ['label' => 'deleted an unused household',            'module' => 'households'],
         // Complaints & Blotter (entity_type 'case'; labels never include case content)
         'complaint_submitted'            => ['label' => 'recorded a complaint',                   'module' => 'complaints'],
@@ -89,6 +91,11 @@ function activity_definitions(): array
         'assistance_voided'              => ['label' => 'voided a relief or assistance record',     'module' => 'assistance'],
         'assistance_finance_linked'      => ['label' => 'linked assistance to a disbursement',      'module' => 'assistance'],
         'assistance_finance_unlinked'    => ['label' => 'unlinked assistance from a disbursement',  'module' => 'assistance'],
+        // Payouts (entity_type 'assistance_payout') and proof files (on the payout or the record)
+        'assistance_payout_created'      => ['label' => 'scheduled a relief or assistance payout',  'module' => 'assistance'],
+        'assistance_payout_closed'       => ['label' => 'closed a relief or assistance payout',     'module' => 'assistance'],
+        'assistance_file_uploaded'       => ['label' => 'uploaded proof of relief or assistance',   'module' => 'assistance'],
+        'assistance_file_archived'       => ['label' => 'removed a relief or assistance proof file', 'module' => 'assistance'],
         // Financial Management (entity_type 'finance' / 'finance_category'; Treasurer's Activity History)
         'finance_created'                => ['label' => 'recorded a financial transaction',       'module' => 'finance'],
         'finance_updated'                => ['label' => 'edited a pending disbursement',          'module' => 'finance'],
@@ -98,13 +105,64 @@ function activity_definitions(): array
         'finance_cancelled'              => ['label' => 'cancelled a financial transaction',      'module' => 'finance'],
         'finance_attachment_added'       => ['label' => 'attached a document to a transaction',   'module' => 'finance'],
         'finance_attachment_removed'     => ['label' => 'removed an attachment from a transaction', 'module' => 'finance'],
+        // Inventory (entity_type 'inventory' / 'inventory_list' / 'inventory_count' / 'inventory_slip'; Treasurer's Activity History as the
+        // Supplies and Property Officer; entries about Medical items are left out for them, see activity_authorized_where())
+        'inventory_created'                 => ['label' => 'added an inventory item',                 'module' => 'inventory'],
+        'inventory_updated'                 => ['label' => 'updated an inventory item',               'module' => 'inventory'],
+        'inventory_archived'                => ['label' => 'archived an inventory item',              'module' => 'inventory'],
+        'inventory_restored'                => ['label' => 'restored an inventory item',              'module' => 'inventory'],
+        'inventory_borrowed'                => ['label' => 'lent out an inventory item',              'module' => 'inventory'],
+        'inventory_returned'                => ['label' => 'recorded the return of borrowed items',   'module' => 'inventory'],
+        'inventory_issued'                  => ['label' => 'issued supplies',                         'module' => 'inventory'],
+        'inventory_exported'                => ['label' => 'exported the inventory list (Excel)',     'module' => 'inventory'],
+        'inventory_report_generated'        => ['label' => 'opened the printable Inventory Report',   'module' => 'inventory'],
+        'inventory_labels_printed'          => ['label' => 'opened the inventory label sheet',        'module' => 'inventory'],
+        'inventory_category_created'        => ['label' => 'added an inventory category',             'module' => 'inventory'],
+        'inventory_category_updated'        => ['label' => 'renamed an inventory category',           'module' => 'inventory'],
+        'inventory_category_status_changed' => ['label' => 'changed an inventory category status',    'module' => 'inventory'],
+        'inventory_location_created'        => ['label' => 'added an inventory location',             'module' => 'inventory'],
+        'inventory_location_updated'        => ['label' => 'renamed an inventory location',           'module' => 'inventory'],
+        'inventory_location_status_changed' => ['label' => 'changed an inventory location status',    'module' => 'inventory'],
+        'inventory_count_started'           => ['label' => 'started a physical count',                'module' => 'inventory'],
+        'inventory_count_refreshed'         => ['label' => 'refreshed changed items in a physical count', 'module' => 'inventory'],
+        'inventory_count_completed'         => ['label' => 'completed a physical count',              'module' => 'inventory'],
+        'inventory_count_cancelled'         => ['label' => 'cancelled a physical count',              'module' => 'inventory'],
+        'inventory_slip_created'            => ['label' => "released items on a Borrower's Slip",     'module' => 'inventory'],
+        'inventory_slip_returned'           => ['label' => "received items back on a Borrower's Slip", 'module' => 'inventory'],
+        'inventory_slip_file_uploaded'      => ['label' => "uploaded a signed Borrower's Slip",       'module' => 'inventory'],
     ];
 }
 
 // audit_logs.entity_type recorded for each activity module; used by the module filter.
 function activity_module_entity_type(string $module): ?string
 {
-    return ['announcements' => 'announcement', 'residents' => 'resident', 'households' => 'household', 'documents' => 'document', 'complaints' => 'case', 'users' => 'user', 'finance' => 'finance', 'assistance' => 'assistance'][$module] ?? null;
+    return ['announcements' => 'announcement', 'residents' => 'resident', 'households' => 'household', 'documents' => 'document', 'complaints' => 'case', 'users' => 'user', 'finance' => 'finance', 'assistance' => 'assistance', 'inventory' => 'inventory'][$module] ?? null;
+}
+
+// Every entity_type of a module (Inventory also records its lists and physical counts under their own types).
+function activity_module_entity_types(string $module): array
+{
+    if ($module === 'inventory') return ['inventory', 'inventory_list', 'inventory_count', 'inventory_slip'];
+    if ($module === 'assistance') return ['assistance', 'assistance_payout'];
+    $type = activity_module_entity_type($module);
+    return $type === null ? [] : [$type];
+}
+
+// Staff with the Inventory module (the Treasurer) never see entries about Medical items or the Medical category:
+// medicines and medical supplies stay with the Health Workers.
+function activity_inventory_medical_clause(string $alias): string
+{
+    static $ready = null;
+    if ($ready === null) {
+        try {
+            $ready = (int) db()->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('inventory_items', 'inventory_categories')")->fetchColumn() === 2;
+        } catch (PDOException) {
+            $ready = false;
+        }
+    }
+    if (!$ready) return '';
+    return " AND NOT ($alias.entity_type = 'inventory' AND $alias.entity_id IN (SELECT mi.id FROM inventory_items mi INNER JOIN inventory_categories mc ON mc.id = mi.category_id WHERE mc.name = 'Medical'))"
+        . " AND NOT ($alias.entity_type = 'inventory_list' AND $alias.action LIKE 'inventory\\_category\\_%' AND $alias.entity_id IN (SELECT mc.id FROM inventory_categories mc WHERE mc.name = 'Medical'))";
 }
 
 function activity_module_label(string $module): string
@@ -119,6 +177,7 @@ function activity_module_label(string $module): string
         'registrations' => 'Registrations',
         'finance'       => 'Financial Management',
         'assistance'    => 'Relief & Assistance',
+        'inventory'     => 'Inventory',
         'users'         => 'User Management',
         'audit'         => 'Audit',
         default         => ucfirst($module),
@@ -137,6 +196,7 @@ function activity_icon(string $module): string
         'registrations' => 'user-plus',
         'finance'       => 'wallet',
         'assistance'    => 'gift',
+        'inventory'     => 'archive',
         'users'         => 'user-cog',
         default         => 'history',
     };
@@ -176,12 +236,15 @@ function activity_authorized_where(array &$params, string $alias = 'l'): string
         return '1 = 0';
     }
     $types = [];
-    foreach ($modules as $index => $module) {
-        $placeholder = ':activity_type_' . ($index + 1);
-        $params[$placeholder] = activity_module_entity_type($module);
-        $types[] = $placeholder;
+    foreach ($modules as $module) {
+        foreach (activity_module_entity_types($module) as $type) {
+            $placeholder = ':activity_type_' . (count($types) + 1);
+            $params[$placeholder] = $type;
+            $types[] = $placeholder;
+        }
     }
-    return "$alias.entity_type IN (" . implode(', ', $types) . ") AND $alias.action IN (" . implode(', ', $placeholders) . ')';
+    return "$alias.entity_type IN (" . implode(', ', $types) . ") AND $alias.action IN (" . implode(', ', $placeholders) . ')'
+        . (in_array('inventory', $modules, true) ? activity_inventory_medical_clause($alias) : '');
 }
 
 function activity_normalize(array $row): array
@@ -205,10 +268,11 @@ function activity_fetch(PDO $connection, int $limit = 3, int $offset = 0, ?strin
     $params = [];
     $where = [activity_authorized_where($params)];
     if ($module !== null && $module !== '') {
-        $entity_type = activity_module_entity_type($module);
-        if ($entity_type !== null && in_array($module, activity_accessible_modules(), true)) {
-            $where[] = 'l.entity_type = :activity_entity_type';
-            $params[':activity_entity_type'] = $entity_type;
+        $entity_types = activity_module_entity_types($module);
+        if ($entity_types !== [] && in_array($module, activity_accessible_modules(), true)) {
+            $names = [];
+            foreach ($entity_types as $index => $type) { $names[] = ':activity_entity_type_' . $index; $params[':activity_entity_type_' . $index] = $type; }
+            $where[] = 'l.entity_type IN (' . implode(', ', $names) . ')';
         } else {
             $where[] = '1 = 0';
         }
@@ -241,10 +305,11 @@ function activity_total(PDO $connection, ?string $module = null, ?string $from =
     $params = [];
     $where = [activity_authorized_where($params)];
     if ($module !== null && $module !== '') {
-        $entity_type = activity_module_entity_type($module);
-        if ($entity_type !== null && in_array($module, activity_accessible_modules(), true)) {
-            $where[] = 'l.entity_type = :activity_entity_type';
-            $params[':activity_entity_type'] = $entity_type;
+        $entity_types = activity_module_entity_types($module);
+        if ($entity_types !== [] && in_array($module, activity_accessible_modules(), true)) {
+            $names = [];
+            foreach ($entity_types as $index => $type) { $names[] = ':activity_entity_type_' . $index; $params[':activity_entity_type_' . $index] = $type; }
+            $where[] = 'l.entity_type IN (' . implode(', ', $names) . ')';
         } else {
             $where[] = '1 = 0';
         }

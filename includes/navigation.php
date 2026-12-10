@@ -28,7 +28,7 @@ function navigation_groups(): array
                 // (staff: 'super_admin', 'secretary'; residents' My Complaints: 'resident'; and 'stats.complaints' in roles.php).
                 ['key' => 'complaints', 'label' => 'Complaints & Blotter', 'icon' => 'case', 'href' => 'complaints.php', 'roles' => []],
                 ['key' => 'my_complaints', 'label' => 'My Complaints', 'icon' => 'case', 'href' => 'resident_complaints.php', 'roles' => []],
-                ['key' => 'my_household', 'label' => 'My Household', 'icon' => 'home', 'href' => 'my_household.php', 'roles' => ['resident', 'health_worker', 'treasurer']],   // staff who live in the barangay too
+                ['key' => 'my_household', 'label' => 'My Household', 'icon' => 'home', 'href' => 'my_household.php', 'roles' => ['resident', 'health_worker']],   // Health Workers live in the barangay too; the Treasurer uses a separate resident account
             ],
         ],
         [
@@ -41,8 +41,8 @@ function navigation_groups(): array
                 ['key' => 'disaster', 'label' => 'Disaster Management', 'icon' => 'shield', 'href' => 'disaster.php', 'roles' => ['super_admin', 'official', 'secretary']],
                 // Residents, Health Workers and the Treasurer: evacuation centers, hazards and hotlines, read-only (disaster_info.php).
                 ['key' => 'disaster_info', 'label' => 'Disaster Info', 'icon' => 'shield', 'href' => 'disaster_info.php', 'roles' => ['resident', 'health_worker', 'treasurer']],
-                // Relief & Assistance: recorded by the Secretary, Officials and the Punong Barangay; System Administrator views only (includes/assistance.php).
-                ['key' => 'assistance', 'label' => 'Relief & Assistance', 'icon' => 'gift', 'href' => 'assistance.php', 'roles' => ['super_admin', 'punong_barangay', 'secretary', 'official']],
+                // Relief & Assistance: recorded by the System Administrator, Secretary, Officials and the Punong Barangay (role 'assistance.manage'); the Treasurer releases it (role 'assistance.release'; no Medical or Medicine Assistance). See includes/assistance.php.
+                ['key' => 'assistance', 'label' => 'Relief & Assistance', 'icon' => 'gift', 'href' => 'assistance.php', 'roles' => ['super_admin', 'punong_barangay', 'secretary', 'official', 'treasurer']],
             ],
         ],
         [
@@ -52,7 +52,9 @@ function navigation_groups(): array
                 // Financial Management: Treasurer, Punong Barangay, and System Administrator (read-only; see includes/finance.php).
                 ['key' => 'finance', 'label' => 'Financial Management', 'icon' => 'wallet', 'href' => 'finance.php', 'roles' => ['treasurer', 'punong_barangay', 'super_admin']],
                 ['key' => 'projects', 'label' => 'Projects', 'icon' => 'briefcase', 'href' => 'projects.php', 'roles' => ['super_admin', 'secretary', 'treasurer', 'official', 'health_worker', 'resident']],
-                ['key' => 'inventory', 'label' => 'Inventory', 'icon' => 'archive', 'href' => 'inventory.php', 'roles' => ['super_admin', 'health_worker']],
+                // Inventory: System Administrator and Treasurer (Supplies and Property Officer, all but Medical) manage; the Secretary views
+                // everything but Medical items; Health Workers view Medical items only.
+                ['key' => 'inventory', 'label' => 'Inventory', 'icon' => 'archive', 'href' => 'inventory.php', 'roles' => ['super_admin', 'health_worker', 'treasurer', 'secretary']],
             ],
         ],
         [

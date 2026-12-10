@@ -9,8 +9,12 @@ if (!inventory_ready($connection) || !inventory_borrowing_ready($connection)) { 
 // transaction with the item row locked, so two staff members can never lend the same pieces twice.
 $id = filter_var($_GET['id'] ?? $_POST['id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
 $inv = inventory_find($connection, $id);
-if ($inv === null) { http_response_code(404); exit('Inventory item not found.'); }
+inventory_require_item_visible($connection, $inv);   // Treasurer: no Medical items
 if (!inventory_can_borrow($inv)) { flash('inventory_error', $inv['item_code'] . ' cannot be borrowed right now (only available equipment with pieces on hand can be lent).'); redirect('inventory_view.php?id=' . $id); }
+// Once the Borrower's Slip is installed, lending goes through a slip (several items, printed and signed). Medical items
+// never go on a slip, so the System Administrator still lends them with this one-item form.
+$medical_category = inventory_medical_category_id($connection);
+if (inventory_slips_ready($connection) && ($medical_category === null || (int) $inv['category_id'] !== $medical_category)) redirect('inventory_slip_form.php?item=' . $id);
 
 $values = ['borrower_name' => '', 'borrower_contact' => '', 'borrower_address' => '', 'quantity' => '1', 'purpose' => '', 'date_borrowed' => date('Y-m-d'), 'expected_return_date' => date('Y-m-d', strtotime('+1 day')), 'remarks' => ''];
 $errors = [];
