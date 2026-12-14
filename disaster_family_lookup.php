@@ -60,6 +60,7 @@ foreach ($statement->fetchAll() as $row) {
     $meta = $family['household_id'] ? 'Family: ' . $family['label'] . ' · ' . $family['members'] . ' member' . ($family['members'] === 1 ? '' : 's') : 'No household · checked in alone';
     $results[] = [
         'id' => (int) $row['id'],
+        'family' => $family['key'],   // the same family picked through another member is recognised (check-in list)
         'name' => residents_full_name($family['resident']),
         'meta' => ($all_puroks ? residents_purok_label((string) $row['purok']) . ' · ' : '') . $meta,
         'members' => $family['members'],

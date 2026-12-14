@@ -131,7 +131,7 @@ function report_filter_definitions(PDO $connection, string $key): array
         })(),
         'assistance' => (static function (): array {
             require_once __DIR__ . '/assistance.php';
-            return ['category' => ['Category', assistance_visible_categories()], 'form' => ['Form', assistance_forms()], 'source' => ['Source', assistance_sources()]];
+            return ['category' => ['Category', assistance_visible_categories()], 'form' => ['Form', assistance_forms()], 'source' => ['Source', assistance_source_filter_options()]];
         })(),
         'finance' => ['category' => ['Category', array_column(report_rows($connection, "SELECT id, CONCAT(name, ' (', IF(type = 'income', 'Income', 'Expense'), ')') AS label FROM finance_categories ORDER BY type, sort_order, name"), 'label', 'id')]],
         default => [],

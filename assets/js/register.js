@@ -1,3 +1,15 @@
+// Names: letters only (any language, with ñ and accents), spaces and . , ' -; other characters are dropped as typed.
+document.addEventListener('input', (event) => {
+    const field = event.target;
+    if (!(field instanceof HTMLInputElement) || field.dataset.inputFilter !== 'name' || event.isComposing) return;
+    const pattern = /[^\p{L}\p{M}\s.,'\-]/gu;
+    const cleaned = field.value.replace(pattern, '');
+    if (cleaned === field.value) return;
+    const kept = field.value.slice(0, field.selectionStart ?? field.value.length).replace(pattern, '').length;
+    field.value = cleaned;
+    try { field.setSelectionRange(kept, kept); } catch (error) { /* no caret */ }
+}, true);
+
 // Resident Portal sign-up (register.php). The server (sms_register_api.php) checks every rule; this script shows one
 // step at a time and the answers:
 //   * Next (steps 1, 2) asks the server to check that step; errors are shown under the fields.

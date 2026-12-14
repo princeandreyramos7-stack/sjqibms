@@ -16,9 +16,13 @@ $edit_id = filter_var($_GET['edit'] ?? $_POST['edit_id'] ?? null, FILTER_VALIDAT
 // Treasurer: the Medical category is kept by the System Administrator (not listed, renamed or deactivated here).
 $hidden_category = $tab === 'categories' && inventory_hide_medical() ? inventory_medical_category_id($connection) : null;
 if ($hidden_category !== null && $edit_id === $hidden_category) { http_response_code(404); exit('Category not found.'); }
+// Categories also say what kind of items they hold (migration 20261213_inventory_category_type), which the item form's
+// Type follows; '' = both kinds (e.g. Medical), so the item form asks.
+$kinds_on = $tab === 'categories' && inventory_category_types_ready($connection);
 $errors = [];
 $form_error = null;
 $name_input = '';
+$kind_input = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = (string) ($_POST['action'] ?? '');
@@ -26,15 +30,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         if ($action === 'save') {
             $name_input = residents_collapse((string) ($_POST['name'] ?? ''));
+            $kind_input = (string) ($_POST['item_type'] ?? '');
+            if ($kinds_on && !array_key_exists($kind_input, inventory_category_kinds())) $errors['item_type'] = 'Choose what kind of items this category holds.';
+            $kind = $kinds_on ? ($kind_input === '' ? null : $kind_input) : null;
             if (mb_strlen($name_input) < 2 || mb_strlen($name_input) > $max || !preg_match('/^[\p{L}\p{N}][\p{L}\p{N}\s&.,\'()\/\-]*$/u', $name_input)) $errors['name'] = "Enter a $singular name of 2 to $max characters.";
             if ($errors === []) {
                 if ($edit_id) {
-                    $connection->prepare("UPDATE $table SET name = :name WHERE id = :id")->execute(['name' => $name_input, 'id' => $edit_id]);
-                    residents_audit($connection, 'inventory_list', $edit_id, "inventory_{$singular}_updated", ['name' => $name_input]);
-                    flash('inventory_success', ucfirst($singular) . ' renamed. Items using it show the new name.');
+                    if ($kinds_on) $connection->prepare("UPDATE $table SET name = :name, item_type = :kind WHERE id = :id")->execute(['name' => $name_input, 'kind' => $kind, 'id' => $edit_id]);
+                    else $connection->prepare("UPDATE $table SET name = :name WHERE id = :id")->execute(['name' => $name_input, 'id' => $edit_id]);
+                    residents_audit($connection, 'inventory_list', $edit_id, "inventory_{$singular}_updated", ['name' => $name_input] + ($kinds_on ? ['kind' => inventory_category_kinds()[$kind_input]] : []));
+                    flash('inventory_success', $kinds_on ? 'Category saved. Items already in it keep their own type; new items follow the category.' : ucfirst($singular) . ' renamed. Items using it show the new name.');
                 } else {
-                    $connection->prepare("INSERT INTO $table (name, created_by) VALUES (:name, :user)")->execute(['name' => $name_input, 'user' => current_user()['id']]);
-                    residents_audit($connection, 'inventory_list', (int) $connection->lastInsertId(), "inventory_{$singular}_created", ['name' => $name_input]);
+                    if ($kinds_on) $connection->prepare("INSERT INTO $table (name, item_type, created_by) VALUES (:name, :kind, :user)")->execute(['name' => $name_input, 'kind' => $kind, 'user' => current_user()['id']]);
+                    else $connection->prepare("INSERT INTO $table (name, created_by) VALUES (:name, :user)")->execute(['name' => $name_input, 'user' => current_user()['id']]);
+                    residents_audit($connection, 'inventory_list', (int) $connection->lastInsertId(), "inventory_{$singular}_created", ['name' => $name_input] + ($kinds_on ? ['kind' => inventory_category_kinds()[$kind_input]] : []));
                     flash('inventory_success', ucfirst($singular) . ' added.');
                 }
                 redirect('inventory_lists.php?tab=' . $tab);
@@ -50,11 +59,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-$rows = $connection->query("SELECT t.id, t.name, t.is_active, (SELECT COUNT(*) FROM inventory_items i WHERE i.$column = t.id AND i.archived_at IS NULL) AS items FROM $table t ORDER BY t.is_active DESC, t.name")->fetchAll();
+$rows = $connection->query("SELECT t.id, t.name, t.is_active" . ($kinds_on ? ', t.item_type' : '') . ", (SELECT COUNT(*) FROM inventory_items i WHERE i.$column = t.id AND i.archived_at IS NULL) AS items FROM $table t ORDER BY t.is_active DESC, t.name")->fetchAll();
 if ($hidden_category !== null) $rows = array_values(array_filter($rows, static fn (array $row): bool => (int) $row['id'] !== $hidden_category));
 $editing = null;
 foreach ($rows as $row) if ($edit_id && (int) $row['id'] === $edit_id) $editing = $row;
 $name_value = $_SERVER['REQUEST_METHOD'] === 'POST' ? $name_input : (string) ($editing['name'] ?? '');
+$kind_value = $_SERVER['REQUEST_METHOD'] === 'POST' ? $kind_input : (string) ($editing['item_type'] ?? '');
 $page_title = 'Categories & Locations'; $active_page = 'inventory';
 $page_styles = ['assets/css/inventory.css'];
 require __DIR__ . '/layout/header.php';
@@ -73,16 +83,17 @@ require __DIR__ . '/layout/header.php';
         </nav>
         <form class="case-inline-add case-admin-form" method="post" action="inventory_lists.php">
             <?= csrf_field() ?><input type="hidden" name="tab" value="<?= e($tab) ?>"><input type="hidden" name="action" value="save"><?php if ($editing): ?><input type="hidden" name="edit_id" value="<?= e((string) $editing['id']) ?>"><?php endif; ?>
-            <div><label class="form-label" for="list-name"><?= $editing ? 'Rename ' . e($singular) : 'New ' . e($singular) ?></label><input class="form-control<?= isset($errors['name']) ? ' is-invalid' : '' ?>" id="list-name" name="name" value="<?= e($name_value) ?>" maxlength="<?= e((string) $max) ?>" required><?php if (isset($errors['name'])): ?><div class="invalid-feedback"><?= e($errors['name']) ?></div><?php endif; ?></div>
-            <div class="doc-action-group"><button class="btn doc-action-btn is-primary" type="submit"><?= $editing ? 'Save Name' : 'Add ' . e(ucfirst($singular)) ?></button><?php if ($editing): ?><a class="btn doc-action-btn is-view" href="inventory_lists.php?tab=<?= e($tab) ?>">Cancel</a><?php endif; ?></div>
+            <div><label class="form-label" for="list-name"><?= $editing ? ($kinds_on ? 'Edit ' : 'Rename ') . e($singular) : 'New ' . e($singular) ?></label><input class="form-control<?= isset($errors['name']) ? ' is-invalid' : '' ?>" id="list-name" name="name" value="<?= e($name_value) ?>" maxlength="<?= e((string) $max) ?>" required><?php if (isset($errors['name'])): ?><div class="invalid-feedback"><?= e($errors['name']) ?></div><?php endif; ?></div>
+            <?php if ($kinds_on): ?><div><label class="form-label" for="list-kind">Kind of items</label><select class="form-select<?= isset($errors['item_type']) ? ' is-invalid' : '' ?>" id="list-kind" name="item_type"><?php foreach (inventory_category_kinds() as $value => $label): ?><option value="<?= e((string) $value) ?>" <?= (string) $value === $kind_value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select><?php if (isset($errors['item_type'])): ?><div class="invalid-feedback"><?= e($errors['item_type']) ?></div><?php endif; ?></div><?php endif; ?>
+            <div class="doc-action-group"><button class="btn doc-action-btn is-primary" type="submit"><?= $editing ? ($kinds_on ? 'Save' : 'Save Name') : 'Add ' . e(ucfirst($singular)) ?></button><?php if ($editing): ?><a class="btn doc-action-btn is-view" href="inventory_lists.php?tab=<?= e($tab) ?>">Cancel</a><?php endif; ?></div>
         </form>
         <?php if ($rows === []): ?><div class="dashboard-empty-state">No entries yet.</div><?php else: ?>
             <ul class="case-link-list inventory-list-entries">
                 <?php foreach ($rows as $row): ?>
                     <li>
-                        <div><strong><?= e($row['name']) ?></strong> <?= (int) $row['is_active'] === 1 ? '<span class="resident-status resident-status-active">Active</span>' : '<span class="resident-status resident-status-inactive">Inactive</span>' ?><br><span class="activity-detail-muted"><?= e((string) $row['items']) ?> item<?= (int) $row['items'] === 1 ? '' : 's' ?></span></div>
+                        <div><strong><?= e($row['name']) ?></strong> <?= (int) $row['is_active'] === 1 ? '<span class="resident-status resident-status-active">Active</span>' : '<span class="resident-status resident-status-inactive">Inactive</span>' ?><br><span class="activity-detail-muted"><?= $kinds_on ? e(['equipment' => 'Equipment', 'supply' => 'Supply'][(string) $row['item_type']] ?? 'Equipment and supplies') . ' · ' : '' ?><?= e((string) $row['items']) ?> item<?= (int) $row['items'] === 1 ? '' : 's' ?></span></div>
                         <div class="doc-action-group">
-                            <a class="btn doc-action-btn is-view" href="inventory_lists.php?tab=<?= e($tab) ?>&amp;edit=<?= e((string) $row['id']) ?>">Rename</a>
+                            <a class="btn doc-action-btn is-view" href="inventory_lists.php?tab=<?= e($tab) ?>&amp;edit=<?= e((string) $row['id']) ?>"><?= $kinds_on ? 'Edit' : 'Rename' ?></a>
                             <form method="post" action="inventory_lists.php" class="doc-action-form"><?= csrf_field() ?><input type="hidden" name="tab" value="<?= e($tab) ?>"><input type="hidden" name="action" value="toggle"><input type="hidden" name="edit_id" value="<?= e((string) $row['id']) ?>"><button class="btn doc-action-btn <?= (int) $row['is_active'] === 1 ? 'is-danger' : 'is-primary' ?>" type="submit" data-form-confirm="custom" data-dialog-heading="<?= (int) $row['is_active'] === 1 ? 'Deactivate ' . e($row['name']) . '?' : 'Activate ' . e($row['name']) . '?' ?>" data-dialog-message="<?= (int) $row['is_active'] === 1 ? 'It will no longer be offered for new items. Items that already use it keep it.' : 'It will be offered again when recording items.' ?>" data-dialog-confirm="<?= (int) $row['is_active'] === 1 ? 'Deactivate' : 'Activate' ?>" data-dialog-dismiss="Cancel"<?= (int) $row['is_active'] === 1 ? ' data-dialog-danger="true"' : '' ?>><?= (int) $row['is_active'] === 1 ? 'Deactivate' : 'Activate' ?></button></form>
                         </div>
                     </li>

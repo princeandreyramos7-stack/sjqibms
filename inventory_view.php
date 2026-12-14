@@ -59,6 +59,7 @@ require __DIR__ . '/layout/header.php';
                 <div><dt>Name</dt><dd><?= e($inventory_item['name']) ?></dd></div>
                 <div><dt>Type</dt><dd><?= e(inventory_types()[$inventory_item['item_type']] ?? '') ?></dd></div>
                 <div><dt>Category</dt><dd><?= e($inventory_item['category_name']) ?></dd></div>
+                <?php if ($inventory_item['item_type'] === 'supply' && inventory_assistance_use_ready($connection)): ?><div><dt>Used for Relief &amp; Assistance</dt><dd><?= $inventory_item['assistance_use'] !== null ? e(inventory_assistance_uses()[$inventory_item['assistance_use']] ?? $inventory_item['assistance_use']) : $muted ?></dd></div><?php endif; ?>
                 <div><dt>Location</dt><dd><?= e($inventory_item['location_name']) ?></dd></div>
                 <div><dt>Accountable person</dt><dd><?= $show($inventory_item['custodian']) ?></dd></div>
                 <div><dt>Description</dt><dd class="resident-wrap"><?= $inventory_item['description'] ? nl2br(e($inventory_item['description'])) : $muted ?></dd></div>

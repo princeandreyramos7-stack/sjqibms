@@ -1042,3 +1042,6 @@ a.document-quick-card:focus-visible { outline: 3px solid rgba(36, 107, 85, .25);
 .household-new-member-controls .form-select { width: auto; min-width: 170px; }
 .household-new-member-controls .form-select:disabled { background-image: none; padding-right: 0.75rem; cursor: default; }   /* the head's "Household Head" box: nothing to open */
 [data-hh-head-label][hidden] { display: none; }
+/* Note under a name / contact number field when typed characters were dropped (data-input-filter, app.js). */
+.input-filter-note { margin-top: 4px; color: #a15c00; font-size: 12px; font-weight: 600; }
+.input-filter-note[hidden] { display: none; }

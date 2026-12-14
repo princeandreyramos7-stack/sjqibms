@@ -76,7 +76,7 @@ require __DIR__ . '/layout/header.php';
                 <div><dt>Priority group</dt><dd><?= e(assistance_group_text((string) $entry['priority_groups'])) ?></dd></div>
                 <div><dt><?= $entry['status'] === 'scheduled' ? 'Scheduled date' : 'Date given' ?></dt><dd><?= e(disaster_format_date($entry['given_on'])) ?></dd></div>
                 <div><dt>Received by</dt><dd><?= $entry['received_by'] !== '' ? e($entry['received_by']) : $muted('Not yet received') ?><?= $entry['receiver_relationship'] ? ' (' . e($entry['receiver_relationship']) . ')' : '' ?></dd></div>
-                <div><dt>Reference / document no.</dt><dd><?= $entry['document_no'] ? e($entry['document_no']) : $muted() ?></dd></div>
+                <div><dt>Slip / voucher no.</dt><dd><?= $entry['document_no'] ? e($entry['document_no']) : $muted() ?></dd></div>
                 <div><dt>Remarks</dt><dd><?= $entry['remarks'] ? e($entry['remarks']) : $muted() ?></dd></div>
                 <?php if ($entry['status'] === 'given'): ?><div><dt>Released by</dt><dd><?= $entry['given_by_name'] ? e($entry['given_by_name']) . ($entry['given_at'] ? ' · ' . e(disaster_format_datetime($entry['given_at'])) : '') : $muted($payouts_ready ? 'Not recorded' : 'Recorded after the database update') ?></dd></div><?php endif; ?>
                 <div><dt>Recorded by</dt><dd><?= $entry['created_by_name'] ? e($entry['created_by_name']) : $muted('Unknown') ?></dd></div>
@@ -102,7 +102,7 @@ require __DIR__ . '/layout/header.php';
                     <label class="form-label" for="mg-date">Date given <span class="resident-required" aria-hidden="true">*</span></label>
                     <input class="form-control" type="date" id="mg-date" name="given_on" value="<?= e(min(date('Y-m-d'), (string) $entry['given_on']) === (string) $entry['given_on'] ? (string) $entry['given_on'] : date('Y-m-d')) ?>" max="<?= e(date('Y-m-d')) ?>" required>
                     <label class="form-label" for="mg-received">Received by <span class="resident-required" aria-hidden="true">*</span></label>
-                    <input class="form-control" id="mg-received" name="received_by" maxlength="150" value="<?= e($entry['received_by'] !== '' ? $entry['received_by'] : $name) ?>" required>
+                    <input class="form-control" id="mg-received" name="received_by" data-input-filter="name" maxlength="150" value="<?= e($entry['received_by'] !== '' ? $entry['received_by'] : $name) ?>" required>
                     <label class="form-label" for="mg-relationship">Relationship to beneficiary</label>
                     <input class="form-control" id="mg-relationship" name="receiver_relationship" maxlength="60" value="<?= e((string) ($entry['receiver_relationship'] ?? '')) ?>" placeholder="If a representative received it">
                     <button class="btn btn-primary drr-cancel-btn" type="submit" data-form-confirm="custom" data-dialog-heading="Mark this assistance as Given?" data-dialog-message="<?= $form === 'in_kind' ? 'The items will be deducted from Inventory stock now.' : 'The cash assistance will be recorded as received.' ?>" data-dialog-confirm="Mark as Given" data-dialog-dismiss="Cancel">Mark as Given</button>

@@ -95,7 +95,7 @@
             const update = () => {
                 const ticked = puroks.filter((box) => box.checked).map((box) => box.dataset.areaLabel);
                 if (label) label.textContent = whole?.checked ? label.dataset.labelWhole : label.dataset.labelPuroks;
-                summary.value = whole?.checked ? 'Whole barangay' + (ticked.length ? ' · Most affected: ' + ticked.join(', ') : '') : ticked.join(', ');
+                summary.value = whole?.checked ? 'Whole barangay' + (ticked.length ? ' · Most affected: ' + ticked.join(', ') : '') : (ticked.join(', ') || areas.dataset.emptySummary || '');
             };
             areas.addEventListener('change', update);
             update();
@@ -208,12 +208,191 @@
         const sync = () => toggle(other, hazardType.value === 'other');
         hazardType.addEventListener('change', sync);
         sync();
+
+        // Areas: each area has Low / Medium / High buttons (radios). Clicking a level includes the area with that level;
+        // clicking the chosen level again removes it. An area that already has the chosen hazard is marked and locked
+        // (edit that entry instead). Edit form (data-single): one area only, so choosing one clears the others.
+        // "+ Add area" adds a typed area as a new row; it is added to Areas when the form is saved.
+        // A level on All Puroks shows on every Purok ("Same as All Puroks"); clicking another level on a Purok changes
+        // only that Purok, and clicking that level again puts it back to the All Puroks level. Only Puroks with a
+        // different level are saved as their own entry (the server leaves out the ones with the same level).
+        const pick = hazardForm.querySelector('[data-drr-area-pick]');
+        if (pick) {
+            const single = pick.dataset.single === '1';
+            let recorded = {};
+            try { recorded = JSON.parse(pick.dataset.recorded || '{}') || {}; } catch (error) { recorded = {}; }
+            const levels = { low: 'Low', medium: 'Medium', high: 'High' };
+            const summary = hazardForm.querySelector('[data-drr-area-summary]');
+            const newRows = pick.querySelector('[data-drr-area-new-rows]');
+            const rows = () => [...pick.querySelectorAll('[data-drr-area-row]')];
+            const radios = () => [...pick.querySelectorAll('input[type="radio"]')];
+            const allRow = single ? null : pick.querySelector('[data-drr-area-row][data-all]');
+            const levelOf = (row) => { const checked = row.querySelector('input[type="radio"]:checked'); return checked ? checked.value : ''; };
+            const setLevel = (row, level) => row.querySelectorAll('input[type="radio"]').forEach((input) => { input.checked = input.value === level; });
+            const syncAll = () => {
+                if (!allRow) return;
+                const allLevel = allRow.classList.contains('is-taken') ? '' : levelOf(allRow);
+                pick.querySelectorAll('[data-drr-area-row][data-purok]').forEach((row) => {
+                    const note = row.querySelector('[data-drr-area-note]');
+                    if (row.classList.contains('is-taken')) { row.dataset.inherited = ''; row.classList.remove('is-inherited'); return; }
+                    const own = levelOf(row);
+                    const was = row.dataset.inherited === '1';
+                    // Still following All Puroks unless the user picked a different level on this Purok.
+                    let follow = was ? (own === '' || own === row.dataset.shown) : (own === '' || own === allLevel);
+                    if (allLevel === '') {
+                        if (was && own === row.dataset.shown) setLevel(row, '');
+                        follow = false;
+                    } else if (follow) setLevel(row, allLevel);
+                    row.dataset.inherited = follow ? '1' : '';
+                    row.dataset.shown = follow ? allLevel : '';
+                    row.classList.toggle('is-inherited', follow);
+                    if (note) note.textContent = follow ? 'Same as All Puroks' : (note.dataset.kind || '');
+                });
+            };
+            const syncSummary = () => {
+                const parts = rows().map((row) => {
+                    if (row.dataset.inherited === '1') return '';
+                    const checked = row.querySelector('input[type="radio"]:checked');
+                    return checked ? `${row.dataset.name} (${levels[checked.value] || checked.value})` : '';
+                }).filter(Boolean);
+                if (summary) summary.value = parts.join(', ');
+                radios().forEach((input) => { input.dataset.was = input.checked ? '1' : ''; });
+            };
+            const syncRecorded = () => {
+                const taken = recorded[hazardType.value] || {};
+                rows().forEach((row) => {
+                    if (row.hasAttribute('data-new')) return;
+                    const level = taken[row.dataset.area];
+                    const note = row.querySelector('[data-drr-area-note]');
+                    row.classList.toggle('is-taken', Boolean(level));
+                    row.querySelectorAll('input[type="radio"]').forEach((input) => {
+                        input.disabled = Boolean(level);
+                        if (level) input.checked = false;
+                    });
+                    if (note) note.textContent = level ? `Recorded: ${levels[level] || level}` : (note.dataset.kind || '');
+                });
+                syncAll();
+                syncSummary();
+            };
+            pick.addEventListener('click', (event) => {
+                const input = event.target.closest('input[type="radio"]');
+                if (!input || input.disabled) return;
+                // A second click on the chosen level clears it (radios cannot be unticked by themselves).
+                if (input.dataset.was === '1') input.checked = false;
+                else if (single) radios().forEach((other) => { if (other.name !== input.name) other.checked = false; });
+                syncAll();
+                syncSummary();
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            pick.addEventListener('keyup', (event) => { if (event.target.matches('input[type="radio"]')) { syncAll(); syncSummary(); } });
+            pick.addEventListener('click', (event) => {
+                const remove = event.target.closest('[data-drr-area-remove]');
+                if (!remove) return;
+                remove.closest('[data-drr-area-row]').remove();
+                syncSummary();
+            });
+            hazardType.addEventListener('change', syncRecorded);
+            syncRecorded();
+
+            const newName = hazardForm.querySelector('[data-drr-area-new]');
+            const addButton = hazardForm.querySelector('[data-drr-area-add]');
+            const addHelp = hazardForm.querySelector('[data-drr-area-add-help]');
+            const addHelpText = addHelp ? addHelp.textContent : '';
+            let counter = rows().length + 1000;
+            const say = (text, bad) => { if (addHelp) { addHelp.textContent = text || addHelpText; addHelp.classList.toggle('text-danger', Boolean(bad)); } };
+            const addArea = () => {
+                let name = newName.value.replace(/\s+/g, ' ').trim();
+                if (name === '') { say('Type the name of the area first.', true); newName.focus(); return; }
+                // Buildings only: a Purok comes from the Purok list in Residents, so it is pointed to (or explained).
+                const purok = name.match(/^(?:purok\s*)?(\d{1,2})$/i);
+                if (purok) {
+                    name = `Purok ${Number(purok[1])}`;
+                    if (!rows().some((row) => row.dataset.name.toLowerCase() === name.toLowerCase())) { say(`${name} is not in the Purok list. Puroks come from Residents (Manage Puroks); one added there appears here automatically.`, true); newName.focus(); return; }
+                } else if (name.length < 2 || name.length > 120 || !/^[\p{L}\p{N}][\p{L}\p{N}\s&.,'()/\-]*$/u.test(name)) { say('Use 2 to 120 letters, numbers, spaces and & . , \' ( ) / -.', true); newName.focus(); return; }
+                const same = rows().find((row) => row.dataset.name.toLowerCase() === name.toLowerCase());
+                if (same) {
+                    say(`${same.dataset.name} is already in the list: click its risk level.`, false);
+                    same.classList.add('is-flash');
+                    setTimeout(() => same.classList.remove('is-flash'), 1200);
+                    (same.querySelector('input[type="radio"]:not(:disabled)') || newName).focus();
+                    newName.value = '';
+                    return;
+                }
+                counter += 1;
+                const row = document.createElement('div');
+                row.className = 'drr-area-row';
+                row.setAttribute('data-drr-area-row', '');
+                row.setAttribute('data-new', '');
+                row.dataset.name = name;
+                const label = document.createElement('div');
+                label.className = 'drr-area-name';
+                const strong = document.createElement('strong');
+                strong.textContent = name;
+                const small = document.createElement('small');
+                small.textContent = 'New building';
+                const hidden = document.createElement('input');
+                hidden.type = 'hidden';
+                hidden.name = `new_area[${counter}]`;
+                hidden.value = name;
+                label.append(strong, small, hidden);
+                const actions = document.createElement('div');
+                actions.className = 'drr-area-new-actions';
+                const group = document.createElement('div');
+                group.className = 'drr-risk-pick';
+                group.setAttribute('role', 'radiogroup');
+                group.setAttribute('aria-label', `Risk level for ${name}`);
+                Object.entries(levels).forEach(([value, text]) => {
+                    const option = document.createElement('label');
+                    option.className = `drr-risk-option drr-risk-option-${value}`;
+                    const input = document.createElement('input');
+                    input.type = 'radio';
+                    input.name = `new_risk[${counter}]`;
+                    input.value = value;
+                    const span = document.createElement('span');
+                    span.textContent = text;
+                    option.append(input, span);
+                    group.append(option);
+                });
+                const remove = document.createElement('button');
+                remove.type = 'button';
+                remove.className = 'btn doc-action-btn is-view drr-area-remove';
+                remove.setAttribute('data-drr-area-remove', '');
+                remove.setAttribute('aria-label', `Remove ${name}`);
+                remove.textContent = '×';
+                actions.append(group, remove);
+                row.append(label, actions);
+                newRows.append(row);
+                newName.value = '';
+                say(`${name} was added below the list. Click its risk level.`, false);
+                group.querySelector('input').focus();
+                syncSummary();
+            };
+            if (newName && addButton && newRows) {
+                addButton.addEventListener('click', addArea);
+                newName.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); addArea(); } });
+            }
+        }
     }
+
+    // Evacuees tab: a center card sets the Center filter (the list reloads in place through Live Search, app.js); the
+    // chosen card again clears it. Without JavaScript the card is a plain link to the filtered page.
+    document.addEventListener('click', (event) => {
+        const card = event.target.closest('a[data-drr-center-filter]');
+        const select = document.querySelector('#evac-center');
+        if (!card || !select || !select.form || select.form.dataset.liveSearchReady !== 'true' || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault();
+        select.value = card.dataset.drrCenterFilter;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
 
     // Family picker (check-in and relief): choose the Purok, then any member of the family from a compact dropdown served
     // by disaster_family_lookup.php. Picking fills the number of family members when the form has that field.
+    // Check-in (data-multiple): the search stays open and each family picked is added as a card to [data-drr-family-list]
+    // (its members listed and ticked, its own remarks, a Remove button), so several families are checked in at once.
     const picker = document.querySelector('[data-drr-family-picker]');
     if (picker) {
+        const multiple = picker.dataset.multiple === '1';
+        const familyList = multiple ? document.querySelector('[data-drr-family-list]') : null;
         const hiddenId = picker.querySelector('[data-drr-family-id]');
         const selected = picker.querySelector('[data-drr-family-selected]');
         const search = picker.querySelector('[data-drr-family-search]');
@@ -275,12 +454,206 @@
             countTicked();
         };
         if (checklist) { checklist.addEventListener('change', countTicked); countTicked(); }
+
+        // ── Check-in list of families ──
+        const trackMembers = familyList ? familyList.dataset.trackMembers === '1' : false;
+        const familyCount = document.querySelector('[data-drr-family-count]');
+        const familyEmpty = document.querySelector('[data-drr-family-empty]');
+        const familySummary = document.querySelector('[data-drr-family-summary]');
+        const familyTotal = document.querySelector('[data-drr-family-total]');
+        const spaceHint = document.querySelector('[data-drr-space-hint]');
+        const spaceText = spaceHint ? spaceHint.textContent : '';
+        const center = document.querySelector('[data-drr-checkin-center]');
+        const cards = () => (familyList ? [...familyList.querySelectorAll('[data-drr-family-card]')] : []);
+        const isAdded = (key) => Boolean(key) && cards().some((card) => card.dataset.family === key);
+        const personsOf = (card) => (trackMembers ? card.querySelectorAll('input[type="checkbox"]:checked').length : (parseInt(card.querySelector('input[type="number"]')?.value || '', 10) || 0));
+        const syncFamilies = () => {
+            if (!familyList) return;
+            const all = cards();
+            let sum = 0;
+            const parts = all.map((card) => {
+                const persons = personsOf(card);
+                sum += persons;
+                const tally = card.querySelector('[data-drr-card-count]');
+                if (tally) tally.textContent = trackMembers ? `${persons} of ${card.dataset.total} coming` : '';
+                return `${card.dataset.name} (${persons})`;
+            });
+            if (familyCount) familyCount.textContent = all.length === 0 ? 'None yet' : `${all.length} ${all.length === 1 ? 'family' : 'families'} · ${sum} ${sum === 1 ? 'person' : 'persons'}`;
+            if (familyEmpty) familyEmpty.hidden = all.length > 0;
+            if (familySummary) familySummary.value = parts.join(', ');
+            if (familyTotal) familyTotal.value = all.length > 0 ? String(sum) : '';
+            // The center's free spaces (the server checks again when saving).
+            const option = center && center.value !== '' ? center.selectedOptions[0] : null;
+            const space = option && option.dataset.space !== undefined ? Number(option.dataset.space) : null;
+            if (spaceHint) {
+                const over = space !== null && sum > space;
+                spaceHint.textContent = space === null ? spaceText : (over ? `${option.dataset.name} has space for only ${space} more. Remove a family or untick members, and check in the rest at another center.` : `${spaceText} ${option.dataset.name} has ${space} ${space === 1 ? 'space' : 'spaces'} left.`);
+                spaceHint.classList.toggle('text-danger', over);
+            }
+        };
+        const memberCheck = (residentId, member) => {
+            const label = document.createElement('label');
+            label.className = 'form-check drr-member-check';
+            const box = document.createElement('input');
+            box.className = 'form-check-input';
+            box.type = 'checkbox';
+            box.name = `member_ids[${residentId}][]`;
+            box.value = String(member.id);
+            box.checked = member.checked !== false;
+            const text = document.createElement('span');
+            const name = document.createElement('strong');
+            name.textContent = member.name;
+            const age = document.createElement('span');
+            age.className = 'drr-muted';
+            age.textContent = member.age ? ` ${member.age}` : '';
+            text.append(name, age);
+            (Array.isArray(member.groups) ? member.groups : []).forEach((tag) => {
+                const badge = document.createElement('span');
+                badge.className = `drr-group drr-group-${tag.key}`;
+                badge.textContent = tag.label;
+                text.append(' ', badge);
+            });
+            label.append(box, ' ', text);
+            return label;
+        };
+        const addFamily = async (item, fresh) => {
+            if (!familyList || isAdded(item.family)) return;
+            const id = String(item.id);
+            const card = document.createElement('div');
+            card.className = 'drr-family-card';
+            card.setAttribute('data-drr-family-card', '');
+            card.dataset.family = item.family || `x${id}`;
+            card.dataset.name = item.name;
+            card.dataset.total = String(item.members || 1);
+            card.classList.toggle('is-invalid', Boolean(item.error));
+            card.classList.toggle('is-warning', Boolean(item.checked_in) && !item.error);
+            const hidden = document.createElement('input');
+            hidden.type = 'hidden';
+            hidden.name = 'families[]';
+            hidden.value = id;
+            const head = document.createElement('div');
+            head.className = 'drr-family-card-head';
+            const who = document.createElement('div');
+            const name = document.createElement('strong');
+            name.textContent = item.name;
+            const meta = document.createElement('span');
+            meta.textContent = item.checked_in ? `${item.meta} · ${item.checked_in}` : item.meta;
+            who.append(name, meta);
+            const actions = document.createElement('div');
+            actions.className = 'drr-family-card-actions';
+            const tally = document.createElement('span');
+            tally.className = 'drr-muted';
+            tally.setAttribute('data-drr-card-count', '');
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.className = 'btn btn-sm btn-outline-secondary';
+            remove.setAttribute('data-drr-family-remove', '');
+            remove.setAttribute('aria-label', `Remove ${item.name}'s family`);
+            remove.textContent = 'Remove';
+            remove.title = 'Remove this family from the list';
+            actions.append(tally, remove);
+            head.append(who, actions);
+            const body = document.createElement('div');
+            if (trackMembers) {
+                body.className = 'drr-member-checks';
+                body.setAttribute('role', 'group');
+                body.setAttribute('aria-label', `Members of ${item.name}'s family who came`);
+            } else {
+                const number = document.createElement('input');
+                number.className = 'form-control';
+                number.type = 'number';
+                number.name = `family_members[${id}]`;
+                number.min = '1';
+                number.max = '50';
+                number.step = '1';
+                number.inputMode = 'numeric';
+                number.required = true;
+                number.value = item.count || String(item.members || 1);
+                number.setAttribute('aria-label', `Persons of ${item.name}'s family checked in`);
+                body.append(number);
+            }
+            // Remarks: hidden behind "+ Remarks" until needed (shown when the family already has some).
+            const foot = document.createElement('div');
+            foot.className = 'drr-family-card-foot';
+            const remarks = document.createElement('input');
+            remarks.className = 'form-control drr-family-remarks';
+            remarks.name = `family_remarks[${id}]`;
+            remarks.maxLength = 500;
+            remarks.value = item.remarks || '';
+            remarks.placeholder = 'Remarks, e.g. with a senior citizen needing a wheelchair';
+            remarks.setAttribute('aria-label', `Remarks for ${item.name}'s family`);
+            const toggle = document.createElement('button');
+            toggle.type = 'button';
+            toggle.className = 'drr-remarks-toggle';
+            toggle.textContent = '+ Remarks';
+            toggle.setAttribute('aria-label', `Add remarks for ${item.name}'s family`);
+            const hasRemarks = remarks.value !== '';
+            remarks.hidden = !hasRemarks;
+            toggle.hidden = hasRemarks;
+            toggle.addEventListener('click', () => { toggle.hidden = true; remarks.hidden = false; remarks.focus(); });
+            foot.append(toggle, remarks);
+            card.append(hidden, head, body, foot);
+            if (item.error) {
+                const error = document.createElement('div');
+                error.className = 'invalid-feedback d-block';
+                error.textContent = item.error;
+                card.append(error);
+            }
+            if (fresh) familyList.prepend(card); else familyList.append(card);
+            syncFamilies();
+            if (fresh) {
+                card.classList.add('is-flash');
+                window.setTimeout(() => card.classList.remove('is-flash'), 1200);
+                // Ready for the next family: the list is closed (so it does not cover the cards) and refreshed on the same
+                // Purok with this family marked as added; one click on the box opens it again.
+                query.value = '';
+                load('').then(() => {
+                    query.focus();
+                    close();
+                    hint.textContent = `${item.name}'s family was added below. Click the Resident box to add another family.`;
+                });
+            }
+            if (!trackMembers) return;
+            if (Array.isArray(item.list)) { body.append(...item.list.map((member) => memberCheck(id, member))); syncFamilies(); return; }
+            const loading = document.createElement('p');
+            loading.className = 'drr-hint';
+            loading.textContent = 'Loading the family members…';
+            body.append(loading);
+            try {
+                const response = await fetch(`disaster_family_lookup.php?members=${encodeURIComponent(id)}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+                const data = response.ok ? await response.json() : { members: [] };
+                const list = Array.isArray(data.members) ? data.members : [];
+                if (list.length === 0) loading.textContent = 'No active members were found for this family.';
+                else body.replaceChildren(...list.map((member) => memberCheck(id, member)));
+            } catch (error) {
+                loading.textContent = 'The family members could not be loaded. Remove this family and add it again.';
+            }
+            syncFamilies();
+        };
+        if (familyList) {
+            familyList.addEventListener('change', syncFamilies);
+            familyList.addEventListener('input', syncFamilies);
+            familyList.addEventListener('click', (event) => {
+                const remove = event.target.closest('[data-drr-family-remove]');
+                if (!remove) return;
+                remove.closest('[data-drr-family-card]').remove();
+                syncFamilies();
+                if (purok.value !== '' && !results.hidden) load(query.value.trim().replace(/\s+/g, '').length >= 2 ? query.value.trim() : '');
+                query.focus();
+            });
+            center?.addEventListener('change', syncFamilies);
+            let saved = [];
+            try { saved = JSON.parse(familyList.dataset.families || '[]') || []; } catch (error) { saved = []; }
+            saved.forEach((item) => addFamily(item, false));
+            syncFamilies();
+        }
         let timer = 0;
         let sequence = 0;
         const open = () => { if (purok.value !== '') { results.hidden = false; query.setAttribute('aria-expanded', 'true'); } };
         const close = () => { results.hidden = true; query.setAttribute('aria-expanded', 'false'); };
         const note = (text) => { const line = document.createElement('p'); line.className = 'case-lookup-empty'; line.textContent = text; return line; };
         const choose = (item) => {
+            if (familyList) { addFamily(item, true); return; }
             hiddenId.value = String(item.id);
             selected.querySelector('[data-drr-family-name]').textContent = item.name;
             selected.querySelector('[data-drr-family-meta]').textContent = item.checked_in ? `${item.meta} · ${item.checked_in}` : item.meta;
@@ -323,6 +696,11 @@
                     });
                     const meta = document.createElement('span');
                     meta.textContent = item.checked_in ? `${item.meta} · ${item.checked_in}` : item.meta;
+                    // Check-in list: a family already on the list, or already at a center, cannot be added again.
+                    if (familyList && (isAdded(item.family) || item.checked_in)) {
+                        button.disabled = true;
+                        if (isAdded(item.family)) meta.textContent = `${item.meta} · Added to the list`;
+                    }
                     button.append(name, meta);
                     button.addEventListener('click', () => choose(item));
                     return button;
@@ -359,8 +737,8 @@
             if (event.key === 'Escape') { close(); query.focus(); }
             if (event.key === 'ArrowDown' && event.target === query) { const first = results.querySelector('.case-lookup-option'); if (first) { event.preventDefault(); open(); first.focus(); } }
         });
-        document.addEventListener('click', (event) => { if (!picker.contains(event.target)) close(); });
-        change.addEventListener('click', () => {
+        document.addEventListener('click', (event) => { if (!picker.contains(event.target) && event.target.isConnected) close(); });
+        if (change) change.addEventListener('click', () => {
             hiddenId.value = '';
             selected.querySelector('[data-drr-family-name]').textContent = 'No family selected';
             selected.querySelector('[data-drr-family-meta]').textContent = 'Select the Purok, then choose any member of the family.';
@@ -381,40 +759,46 @@
             const member = contactType.value === 'member';
             contactForm.querySelectorAll('[data-drr-member-only]').forEach((block) => toggle(block, member));
             contactForm.querySelectorAll('[data-drr-hotline-only]').forEach((block) => toggle(block, !member));
+            // A member's name is letters only; an office / hotline name may have numbers (e.g. BFP Station 2).
+            const nameField = contactForm.querySelector('#name');
+            if (nameField) { if (member) nameField.dataset.inputFilter = 'name'; else delete nameField.dataset.inputFilter; }
         };
         contactType.addEventListener('change', sync);
         sync();
 
-        // Member picker: find the member in Residents / Officials (disaster_member_lookup.php). Picking links the
-        // record and fills the name (read-only while linked) and an empty contact number. Unlink allows a typed name.
+        // Member's name: typing it also searches Residents / Officials (disaster_member_lookup.php). Picking one links
+        // the record and fills the name (read-only while linked) and an empty contact number. Unlink allows a typed name;
+        // a name not in the list is simply saved as typed. Hotlines have no link and no search.
         const memberPicker = contactForm.querySelector('[data-drr-member-picker]');
         if (memberPicker) {
             const nameInput = contactForm.querySelector('[data-drr-contact-name]');
             const numberInput = contactForm.querySelector('#contact_number');
             const residentId = memberPicker.querySelector('[data-drr-pick-resident]');
             const personnelId = memberPicker.querySelector('[data-drr-pick-personnel]');
-            const pickSearch = memberPicker.querySelector('[data-drr-pick-search]');
-            const pickQuery = memberPicker.querySelector('[data-drr-pick-query]');
             const pickResults = memberPicker.querySelector('[data-drr-pick-results]');
             const pickSelected = memberPicker.querySelector('[data-drr-pick-selected]');
+            const pickHint = memberPicker.querySelector('[data-drr-pick-hint]');
+            const isMember = () => contactType.value === 'member';
+            const isLinked = () => residentId.value !== '' || personnelId.value !== '';
             let pickTimer = 0;
             let pickSequence = 0;
-            const pickClose = () => { pickResults.hidden = true; pickQuery.setAttribute('aria-expanded', 'false'); };
+            const pickClose = () => { pickResults.hidden = true; nameInput.setAttribute('aria-expanded', 'false'); };
             const pickNote = (text) => { const line = document.createElement('p'); line.className = 'case-lookup-empty'; line.textContent = text; return line; };
+            const syncLink = () => {
+                const linked = isMember() && isLinked();
+                pickSelected.hidden = !linked;
+                pickHint.hidden = !isMember() || linked;
+                nameInput.readOnly = linked;
+            };
             const pick = (item) => {
                 residentId.value = item.kind === 'resident' ? String(item.id) : '';
                 personnelId.value = item.kind === 'personnel' ? String(item.id) : '';
-                pickSelected.querySelector('[data-drr-pick-name]').textContent = item.name;
-                pickSelected.querySelector('[data-drr-pick-meta]').textContent = item.detail;
-                pickSelected.classList.remove('is-empty');
-                pickSelected.hidden = false;
-                pickSearch.hidden = true;
+                pickSelected.querySelector('[data-drr-pick-meta]').textContent = item.kind === 'resident' ? 'Linked to Residents' : 'Linked to Officials';
                 nameInput.value = item.name;
-                nameInput.readOnly = true;
                 if (numberInput && numberInput.value.trim() === '' && item.contact) numberInput.value = item.contact;
                 pickResults.replaceChildren();
                 pickClose();
-                pickQuery.value = '';
+                syncLink();
             };
             const pickLoad = async (term) => {
                 const current = ++pickSequence;
@@ -422,11 +806,12 @@
                 try {
                     const response = await fetch(`disaster_member_lookup.php?q=${encodeURIComponent(term)}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
                     const data = response.ok ? await response.json() : { results: [] };
-                    if (current !== pickSequence) return;
+                    if (current !== pickSequence || !isMember() || isLinked()) return;
                     const items = Array.isArray(data.results) ? data.results : [];
+                    // Nothing found: no list; the typed name is kept as it is.
+                    if (items.length === 0) { pickResults.replaceChildren(); pickClose(); return; }
                     pickResults.hidden = false;
-                    pickQuery.setAttribute('aria-expanded', 'true');
-                    if (items.length === 0) { pickResults.replaceChildren(pickNote('No matching resident or official. You can type the name below instead.')); return; }
+                    nameInput.setAttribute('aria-expanded', 'true');
                     pickResults.replaceChildren(...items.map((item) => {
                         const button = document.createElement('button');
                         button.type = 'button';
@@ -441,29 +826,29 @@
                         return button;
                     }));
                 } catch (error) {
-                    if (current === pickSequence) { pickResults.hidden = false; pickResults.replaceChildren(pickNote('The list could not be loaded. Check the connection and try again.')); }
+                    if (current === pickSequence) { pickResults.hidden = false; pickResults.replaceChildren(pickNote('The list could not be loaded. You can still type the name.')); }
                 }
             };
-            pickQuery.addEventListener('input', () => {
+            nameInput.addEventListener('input', () => {
                 window.clearTimeout(pickTimer);
-                const term = pickQuery.value.trim();
+                if (!isMember() || isLinked()) { pickClose(); return; }
+                const term = nameInput.value.trim();
                 pickTimer = window.setTimeout(() => pickLoad(term), 250);
             });
             memberPicker.querySelector('[data-drr-pick-clear]').addEventListener('click', () => {
                 residentId.value = '';
                 personnelId.value = '';
-                pickSelected.hidden = true;
-                pickSearch.hidden = false;
-                nameInput.readOnly = false;
+                syncLink();
                 nameInput.focus();
+                nameInput.select();
             });
             memberPicker.addEventListener('keydown', (event) => {
-                if (event.key === 'Escape') { pickClose(); pickQuery.focus(); }
-                if (event.key === 'ArrowDown' && event.target === pickQuery) { const first = pickResults.querySelector('.case-lookup-option'); if (first) { event.preventDefault(); first.focus(); } }
+                if (event.key === 'Escape' && !pickResults.hidden) { pickClose(); nameInput.focus(); }
+                if (event.key === 'ArrowDown' && event.target === nameInput) { const first = pickResults.querySelector('.case-lookup-option'); if (first && !pickResults.hidden) { event.preventDefault(); first.focus(); } }
             });
             document.addEventListener('click', (event) => { if (!memberPicker.contains(event.target)) pickClose(); });
-            // Hotlines have no link: the toggle above disables the hidden ids, and the name must be editable.
-            contactType.addEventListener('change', () => { if (contactType.value !== 'member') nameInput.readOnly = false; else if (residentId.value || personnelId.value) nameInput.readOnly = true; });
+            contactType.addEventListener('change', () => { pickClose(); syncLink(); });
+            syncLink();
         }
     }
 })();

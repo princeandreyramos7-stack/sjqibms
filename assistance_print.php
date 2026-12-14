@@ -48,7 +48,7 @@ $form = assistance_form_of($entry);
                 <tr><th>Beneficiary</th><td><?= e($name) ?></td><th><?= $entry['household_id'] !== null ? 'Household No.' : 'Resident ID' ?></th><td><?= $entry['household_id'] !== null ? e($entry['household_no']) : '#' . e((string) $entry['resident_id']) ?></td></tr>
                 <tr><th>Purok</th><td><?= e(assistance_beneficiary_purok($entry)) ?></td><th>Priority group</th><td><?= e(assistance_group_text((string) $entry['priority_groups'])) ?></td></tr>
                 <tr><th>Assistance</th><td><?= e(assistance_category_label($entry['assistance_type'])) ?> (<?= e(assistance_forms()[$form] ?? '') ?>)</td><th>Date given</th><td><?= e(disaster_format_date($entry['given_on'])) ?></td></tr>
-                <tr><th>Source</th><td><?= e($entry['source'] ? (assistance_sources()[$entry['source']] ?? '') : 'Not recorded') ?><?= $entry['source_details'] ? ' · ' . e($entry['source_details']) : '' ?></td><th>Document no.</th><td><?= $entry['document_no'] ? e($entry['document_no']) : '—' ?></td></tr>
+                <tr><th>Source</th><td><?= e($entry['source'] ? (assistance_sources()[$entry['source']] ?? '') : 'Not recorded') ?><?= $entry['source_details'] ? ' · ' . e($entry['source_details']) : '' ?></td><th>Slip / voucher no.</th><td><?= $entry['document_no'] ? e($entry['document_no']) : '—' ?></td></tr>
                 <?php if ($entry['incident_id'] !== null): ?><tr><th>Related incident</th><td colspan="3"><?= e($entry['incident_reference'] . ' — ' . $entry['incident_title']) ?></td></tr><?php endif; ?>
                 <tr><th>Purpose</th><td colspan="3"><?= nl2br(e($entry['purpose'])) ?></td></tr>
             </tbody>

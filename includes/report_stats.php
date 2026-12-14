@@ -444,16 +444,16 @@ function report_disaster_count_rows(PDO $connection, array $f): int
 
 // ── Relief & Assistance ────────────────────────────────────────────────────────────────────────────────────
 
-// Records with the given status dated (given_on) in the period, with the report filters. The Treasurer's report never
-// includes Medical or Medicine Assistance (assistance_hidden_sql()).
+// Records with the given status dated (given_on) in the period, with the report filters. The Treasurer's and the
+// Secretary's reports never include Medical or Medicine Assistance (assistance_hidden_sql()).
 function report_assistance_where(array $f, string $status = 'given'): array
 {
     require_once __DIR__ . '/assistance.php';
     $where = ['a.status = :a_status', 'a.given_on BETWEEN :a_from AND :a_to'];
     $params = ['a_status' => $status, 'a_from' => $f['from'], 'a_to' => $f['to']];
-    if (($f['category'] ?? '') !== '') { $where[] = 'a.assistance_type = :a_category'; $params['a_category'] = $f['category']; }
+    if (($f['category'] ?? '') !== '') { [$category_sql, $category_params] = assistance_category_filter('a.assistance_type', $f['category'], 'a_category'); $where[] = $category_sql; $params += $category_params; }
     if (($f['form'] ?? '') !== '') { $where[] = "COALESCE(a.assistance_form, IF(a.cash_amount IS NULL, 'in_kind', 'cash')) = :a_form"; $params['a_form'] = $f['form']; }
-    if (($f['source'] ?? '') !== '') { $where[] = 'a.source = :a_source'; $params['a_source'] = $f['source']; }
+    if (($f['source'] ?? '') !== '') { [$source_sql, $source_params] = assistance_source_filter('a.source', $f['source'], 'a_source'); $where[] = $source_sql; $params += $source_params; }
     return [implode(' AND ', $where) . assistance_hidden_sql('a'), $params];
 }
 
@@ -497,9 +497,9 @@ function report_assistance_stats(PDO $connection, array $f): array
     if (assistance_payouts_ready($connection)) {
         $payout_where = ['p.scheduled_on BETWEEN :p_from AND :p_to'];
         $payout_params = ['p_from' => $f['from'], 'p_to' => $f['to']];
-        if (($f['category'] ?? '') !== '') { $payout_where[] = 'p.assistance_type = :p_category'; $payout_params['p_category'] = $f['category']; }
+        if (($f['category'] ?? '') !== '') { [$category_sql, $category_params] = assistance_category_filter('p.assistance_type', $f['category'], 'p_category'); $payout_where[] = $category_sql; $payout_params += $category_params; }
         if (($f['form'] ?? '') !== '') { $payout_where[] = 'p.assistance_form = :p_form'; $payout_params['p_form'] = $f['form']; }
-        if (($f['source'] ?? '') !== '') { $payout_where[] = 'p.source = :p_source'; $payout_params['p_source'] = $f['source']; }
+        if (($f['source'] ?? '') !== '') { [$source_sql, $source_params] = assistance_source_filter('p.source', $f['source'], 'p_source'); $payout_where[] = $source_sql; $payout_params += $source_params; }
         $payouts = report_rows($connection, "SELECT p.payout_no, p.title, p.status, COUNT(a.id) AS records, COALESCE(SUM(a.status = 'given'), 0) AS given, COALESCE(SUM(a.status = 'scheduled'), 0) AS waiting, COALESCE(SUM(a.status = 'void'), 0) AS void FROM assistance_payouts p LEFT JOIN assistance_distributions a ON a.payout_id = p.id WHERE " . implode(' AND ', $payout_where) . assistance_payout_hidden_sql('p') . ' GROUP BY p.id, p.payout_no, p.title, p.status ORDER BY p.scheduled_on, p.id', $payout_params);
     }
     return [

@@ -70,7 +70,7 @@ $toggle = ($payout !== null ? 'assistance_sheet.php?payout=' . $payout['id'] : '
                 <?php if ($payout !== null): ?>
                     <tr><th>Purpose</th><td colspan="3"><?= e($payout['title']) ?></td></tr>
                     <tr><th>Recipients</th><td><?= e(assistance_payout_group_label($payout)) ?> · <?= e($payout['purok'] !== null ? residents_purok_label((string) $payout['purok']) : 'All Puroks') ?></td><th>Scheduled date</th><td><?= e(disaster_format_date($payout['scheduled_on'])) ?></td></tr>
-                    <tr><th>Assistance</th><td><?= e(assistance_category_label($payout['assistance_type'])) ?><?= $payout['assistance_form'] === 'cash' ? ' · ' . e(assistance_peso($payout['cash_amount'])) . ' each' : ' (in-kind)' ?></td><th>Source</th><td><?= e(assistance_sources()[$payout['source']] ?? $payout['source']) ?></td></tr>
+                    <tr><th>Assistance</th><td><?= e(assistance_category_label($payout['assistance_type'])) ?><?= $payout['assistance_form'] === 'cash' ? ' · ' . e(assistance_peso($payout['cash_amount'])) . ' each' : ' (inventory items)' ?></td><th>Source</th><td><?= e(assistance_sources()[$payout['source']] ?? $payout['source']) ?></td></tr>
                     <?php if ($payout['incident_id'] !== null): ?><tr><th>Related incident</th><td colspan="3"><?= e($payout['incident_reference'] . ' — ' . $payout['incident_title']) ?></td></tr><?php endif; ?>
                 <?php else: ?>
                     <tr><th>Incident</th><td colspan="3"><?= e($incident['reference_no'] . ' — ' . $incident['title']) ?></td></tr>

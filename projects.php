@@ -102,8 +102,8 @@ require __DIR__ . '/layout/header.php';
     <div class="page-heading">
         <div>
             <h1>Projects</h1><p>Barangay development projects and programs.</p>
-            <?php // Special Project: its destination (another website) is added later. ?>
-            <button class="btn btn-primary special-project-btn" type="button" data-special-project>Special Project</button>
+            <?php // Special Project: the HydroFilt website (opens in a new tab; no longer on the main page). ?>
+            <a class="btn btn-primary special-project-btn" href="https://hydrofilt.online/" target="_blank" rel="noopener noreferrer" data-special-project>Special Project</a>
         </div>
         <?php if ($ready && $can_manage): ?><a class="btn btn-primary announcements-new-btn" href="project_form.php">Add Project</a><?php endif; ?>
     </div>

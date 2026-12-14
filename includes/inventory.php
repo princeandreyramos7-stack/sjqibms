@@ -151,10 +151,12 @@ function inventory_format_date(?string $value): string
 // ── Lists (categories, locations) ──────────────────────────────────────────────
 
 // Active entries plus the entry currently used by the record being edited (so an old value is never silently replaced).
+// Categories also give their kind (item_type: equipment, supply, or NULL for both) once the migration has run.
 function inventory_list(PDO $connection, string $table, ?int $include_id = null): array
 {
+    $kind = $table !== 'locations' && inventory_category_types_ready($connection) ? ', item_type' : ', NULL AS item_type';
     $table = $table === 'locations' ? 'inventory_locations' : 'inventory_categories';
-    $statement = $connection->prepare("SELECT id, name, is_active FROM $table WHERE is_active = 1 OR id = :include ORDER BY name");
+    $statement = $connection->prepare("SELECT id, name, is_active$kind FROM $table WHERE is_active = 1 OR id = :include ORDER BY name");
     $statement->execute(['include' => $include_id ?? 0]);
     return $statement->fetchAll();
 }
@@ -188,7 +190,57 @@ function inventory_apply_status_rules(array $values): array
 
 function inventory_fields(): array
 {
-    return ['name', 'description', 'item_type', 'category_id', 'location_id', 'quantity', 'unit', 'status', 'item_condition', 'custodian', 'serial_number', 'property_number', 'date_acquired', 'unit_cost', 'source_of_funds', 'reorder_level', 'expiry_date', 'remarks'];
+    $fields = ['name', 'description', 'item_type', 'category_id', 'location_id', 'quantity', 'unit', 'status', 'item_condition', 'custodian', 'serial_number', 'property_number', 'date_acquired', 'unit_cost', 'source_of_funds', 'reorder_level', 'expiry_date', 'remarks'];
+    if (inventory_assistance_use_ready(db())) $fields[] = 'assistance_use';
+    return $fields;
+}
+
+// "Used for Relief & Assistance" (inventory_items.assistance_use, migration 20261210_inventory_assistance_use): what a
+// supply is given for, so Give Assistance lists the right items for the chosen category. NULL = not yet classified.
+function inventory_assistance_use_ready(PDO $connection): bool
+{
+    static $ready = null;
+    if ($ready === null) $ready = (int) $connection->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'inventory_items' AND COLUMN_NAME = 'assistance_use'")->fetchColumn() === 1;
+    return $ready;
+}
+
+// Category kind (inventory_categories.item_type, migration 20261213_inventory_category_type): the item's Type follows its
+// category (Supplies: Supply; Furniture, IT Equipment…: Equipment). NULL = both kinds (Medical: medicines and medical
+// equipment), so the item form asks. Before the migration every category is NULL and the form asks as it always did.
+function inventory_category_types_ready(PDO $connection): bool
+{
+    static $ready = null;
+    if ($ready === null) $ready = (int) $connection->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'inventory_categories' AND COLUMN_NAME = 'item_type'")->fetchColumn() === 1;
+    return $ready;
+}
+
+function inventory_category_type(PDO $connection, int $category_id): ?string
+{
+    if (!inventory_category_types_ready($connection)) return null;
+    $statement = $connection->prepare('SELECT item_type FROM inventory_categories WHERE id = :id');
+    $statement->execute(['id' => $category_id]);
+    $type = $statement->fetchColumn();
+    return is_string($type) && array_key_exists($type, inventory_types()) ? $type : null;
+}
+
+// Kinds offered in Categories & Locations ('' = both, the item form asks).
+function inventory_category_kinds(): array
+{
+    return ['equipment' => 'Equipment', 'supply' => 'Supply', '' => 'Both (the item form asks)'];
+}
+
+function inventory_assistance_uses(): array
+{
+    return ['food' => 'Food', 'educational' => 'Educational', 'medical' => 'Medical', 'hygiene' => 'Hygiene', 'other' => 'Other assistance', 'none' => 'Not for assistance'];
+}
+
+// Options on the item form: users who never see Medical items (Treasurer) are not offered Medical, unless the item
+// already has it.
+function inventory_assistance_use_options(?string $current = null): array
+{
+    $options = inventory_assistance_uses();
+    if (inventory_hide_medical() && $current !== 'medical') unset($options['medical']);
+    return $options;
 }
 
 // Server-side validation of every field. $existing is the stored record when editing.
@@ -223,7 +275,6 @@ function inventory_validate(PDO $connection, array $input, ?array $existing = nu
 
     if (mb_strlen($values['name']) < 2 || mb_strlen($values['name']) > 150) $errors['name'] = 'Enter the item name (2 to 150 characters).';
     if (mb_strlen($values['description']) > 2000) $errors['description'] = 'The description must not exceed 2,000 characters.';
-    if (!array_key_exists($values['item_type'], inventory_types())) $errors['item_type'] = 'Select Equipment or Supply.';
     foreach (['category_id' => ['inventory_categories', 'category'], 'location_id' => ['inventory_locations', 'location']] as $field => [$table, $label]) {
         $id = filter_var($values[$field], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         $check = $connection->prepare("SELECT 1 FROM $table WHERE id = :id AND (is_active = 1 OR id = :current)");
@@ -232,6 +283,14 @@ function inventory_validate(PDO $connection, array $input, ?array $existing = nu
         elseif ($field === 'category_id' && inventory_hide_medical() && $id === inventory_medical_category_id($connection)) $errors[$field] = 'Medicines and medical supplies are recorded by the System Administrator. Select another category.';
         else $values[$field] = $id;
     }
+    // Type follows the category (Supplies: Supply; Furniture, IT Equipment…: Equipment). A category of both kinds
+    // (Medical) asks. An item that stays in its category keeps its own type even if the category's kind differs.
+    if (!isset($errors['category_id'])) {
+        $kind = inventory_category_type($connection, (int) $values['category_id']);
+        $kept = $existing !== null && (int) $existing['category_id'] === (int) $values['category_id'] && (string) $existing['item_type'] !== $kind;
+        if ($kind !== null && !$kept) $values['item_type'] = $kind;
+    }
+    if (!isset($errors['category_id']) && !array_key_exists($values['item_type'], inventory_types())) $errors['item_type'] = 'Choose whether this is a supply (used up, e.g. medicines) or equipment (kept and reused, e.g. a BP monitor).';
     if (!preg_match('/^\d{1,7}$/', $values['quantity']) || (int) $values['quantity'] > 1000000) $errors['quantity'] = 'Enter a whole number from 0 to 1,000,000.';
     else $values['quantity'] = (int) $values['quantity'];
     if ($values['unit'] === '' || mb_strlen($values['unit']) > 30 || !preg_match('/^\p{L}[\p{L}\s.\-]*$/u', $values['unit'])) $errors['unit'] = 'Enter a unit such as pcs, units, reams or kits.';
@@ -263,6 +322,12 @@ function inventory_validate(PDO $connection, array $input, ?array $existing = nu
     }
     // Reorder level is a supply setting; equipment never keeps one.
     if ($values['item_type'] === 'equipment') $values['reorder_level'] = null;
+    // Used for Relief & Assistance: supplies only; blank = not yet classified.
+    if (inventory_assistance_use_ready($connection)) {
+        $use = (string) ($input['assistance_use'] ?? '');
+        if ($use !== '' && !array_key_exists($use, inventory_assistance_use_options($existing['assistance_use'] ?? null))) $errors['assistance_use'] = 'Select what this supply is used for, or leave it as Not yet classified.';
+        $values['assistance_use'] = $values['item_type'] === 'supply' && $use !== '' ? $use : null;
+    }
     if ($errors === []) $values = inventory_apply_status_rules($values);
     return ['values' => $values, 'errors' => $errors];
 }

@@ -12,6 +12,10 @@ $record = $id ? disaster_find($connection, $id) : null;
 if ($id && !$record) { http_response_code(404); exit('DRR record not found.'); }
 if ($record && $record['archived_at'] !== null) { flash('disaster_error', 'Restore this record before editing it.'); redirect('disaster_view.php?id=' . $id); }
 $is_edit = $record !== null;
+// Two kinds of record, each with its own button and form: an Incident (a disaster that happened) or an Activity (a drill,
+// preparedness or mitigation activity). A saved record keeps its kind; only the type of activity can change.
+$kind = $record ? ($record['record_type'] === 'incident' ? 'incident' : 'activity') : (($_GET['kind'] ?? '') === 'activity' ? 'activity' : 'incident');
+$kind_label = $kind === 'incident' ? 'Incident' : 'Activity';
 $fields = disaster_fields();
 $me = current_user();
 $id_list = static fn (?string $list): array => array_map('intval', array_filter(explode(',', (string) $list)));
@@ -34,15 +38,20 @@ if ($record) {
     ];
     foreach ($stored_areas as $area_id) if (($area_by_id[$area_id]['area_type'] ?? '') === 'place') $legacy_places[] = $area_by_id[$area_id]['name'];
 } else {
-    $values = ['title' => '', 'record_type' => '', 'hazard_type' => '', 'whole_barangay' => false, 'area_ids' => [], 'venue_area_id' => '', 'venue_name' => '', 'started_at' => date('Y-m-d H:i'), 'ended_at' => '', 'status' => 'planned', 'description' => '', 'incident_details' => '', 'affected_families' => '', 'affected_persons' => '', 'casualties_dead' => '', 'casualties_injured' => '', 'casualties_missing' => '', 'warning_level' => '', 'barangay_action' => 'none', 'handled_by' => ''];
+    $values = ['title' => '', 'record_type' => $kind === 'incident' ? 'incident' : '', 'hazard_type' => '', 'whole_barangay' => false, 'area_ids' => [], 'venue_area_id' => '', 'venue_name' => '', 'started_at' => date('Y-m-d H:i'), 'ended_at' => '', 'status' => disaster_default_status($kind === 'incident' ? 'incident' : ''), 'description' => '', 'incident_details' => '', 'affected_families' => '', 'affected_persons' => '', 'casualties_dead' => '', 'casualties_injured' => '', 'casualties_missing' => '', 'warning_level' => '', 'barangay_action' => 'none', 'handled_by' => ''];
 }
 $errors = [];
 $form_error = null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $validated = disaster_validate($connection, $_POST, $record);
+    $input = $_POST;
+    if ($kind === 'incident') $input['record_type'] = 'incident';
+    // An activity's puroks are optional: none ticked = the whole barangay; ticked ones = only those puroks.
+    if ($kind === 'activity') $input['whole_barangay'] = array_filter((array) ($input['area_ids'] ?? [])) === [] ? '1' : '';
+    $validated = disaster_validate($connection, $input, $record);
     $values = $validated['values'];
     $errors = $validated['errors'];
+    if ($kind === 'activity' && $values['record_type'] === 'incident') $errors['record_type'] = 'Select the type of activity. An incident is added with Add Incident.';
     if (!verify_csrf_token($_POST['csrf_token'] ?? null)) $form_error = 'Your session expired. Please review the form and submit again.';
     elseif ($is_edit && (string) ($_POST['form_updated_at'] ?? '') !== (string) $record['updated_at']) $form_error = 'This record was changed by another action after you opened it. Reload the page to review the latest information.';
     if ($form_error === null && $errors === []) {
@@ -128,8 +137,8 @@ $whole_checked = !empty($values['whole_barangay']);
 
 // Options of each list; a value stored by an older version that is no longer offered stays listed on its record so it is
 // not lost (checked again on save).
-$types = disaster_form_types();
-if ($val('record_type') !== '' && !isset($types[$val('record_type')])) $types[$val('record_type')] = disaster_types()[$val('record_type')] ?? $val('record_type');
+$types = array_filter(disaster_form_types(), static fn (string $label, string $value): bool => ($value === 'incident') === ($kind === 'incident'), ARRAY_FILTER_USE_BOTH);
+if ($val('record_type') !== '' && $val('record_type') !== 'incident' && !isset($types[$val('record_type')])) $types[$val('record_type')] = disaster_types()[$val('record_type')] ?? $val('record_type');
 $hazards = disaster_form_hazards();
 if ($val('hazard_type') !== '' && !isset($hazards[$val('hazard_type')])) $hazards[$val('hazard_type')] = disaster_record_hazards()[$val('hazard_type')] ?? $val('hazard_type');
 $alert_levels = disaster_form_alert_levels();
@@ -144,7 +153,7 @@ $status_defaults = ['incident' => disaster_default_status('incident'), '' => dis
 $is_incident_form = $val('record_type') === 'incident';
 $show_actions = $is_incident_form || in_array($val('status'), ['ongoing', 'completed'], true);
 $cancel = $is_edit ? 'disaster_view.php?id=' . $record['id'] : 'disaster.php';
-$page_title = $is_edit ? 'Edit DRR Record' : 'Add DRR Record'; $active_page = 'disaster';
+$page_title = ($is_edit ? 'Edit ' : 'Add ') . $kind_label; $active_page = 'disaster';
 $page_styles = ['assets/css/disaster.css'];
 require __DIR__ . '/layout/header.php';
 ?>
@@ -152,17 +161,42 @@ require __DIR__ . '/layout/header.php';
 <main class="content">
 <section class="dashboard-panel resident-form-panel">
     <a class="announcement-back" href="<?= e($cancel) ?>" data-form-confirm="custom" data-dialog-heading="Discard changes?" data-dialog-message="Are you sure you want to leave this form? Any unsaved changes will be lost." data-dialog-confirm="Discard Changes" data-dialog-danger="true"><span aria-hidden="true">&larr;</span> Back</a>
-    <div class="page-heading"><div><h1><?= e($page_title) ?></h1><p><?= $is_edit ? 'Record ' . e($record['reference_no']) . '. The reference number never changes.' : 'The reference number (DRR-' . e(date('Y')) . '-NN) is assigned automatically when the record is saved.' ?></p></div></div>
+    <div class="page-heading"><div><h1><?= e($page_title) ?></h1><p><?= $is_edit ? 'Record ' . e($record['reference_no']) . '. The reference number never changes.' : 'The reference number (DRR-' . e(date('Y')) . '-NN) is assigned automatically when the record is saved.' . ($kind === 'incident' ? ' Affected families, casualties and the barangay action are added later with Edit, once they are known.' : '') ?></p></div></div>
     <?php if ($form_error !== null): ?><div class="alert alert-danger" role="alert"><?= e($form_error) ?></div><?php elseif ($errors !== []): ?><div class="alert alert-danger" role="alert">Please correct the highlighted fields.</div><?php endif; ?>
     <form method="post" data-drr-record-form>
         <?= csrf_field() ?>
         <?php if ($is_edit): ?><input type="hidden" name="form_updated_at" value="<?= e($record['updated_at']) ?>"><?php endif; ?>
 
         <fieldset class="resident-section">
-            <legend>Activity / Incident</legend>
+            <legend><?= e($kind_label) ?></legend>
             <div class="resident-grid">
-                <div class="resident-grid-full"><label class="form-label" for="title">Title <span class="resident-required" aria-hidden="true">*</span></label><input class="form-control<?= $field_class('title') ?>" id="title" name="title" maxlength="150" value="<?= e($val('title')) ?>" required placeholder="e.g. Typhoon preparedness briefing" data-summary-label="Title"><?= $field_error('title') ?></div>
-                <div><label class="form-label" for="record_type">Type <span class="resident-required" aria-hidden="true">*</span></label><select class="form-select<?= $field_class('record_type') ?>" id="record_type" name="record_type" required data-drr-type data-summary-label="Type"><option value="">Select type</option><?php foreach ($types as $value => $label): ?><option value="<?= e($value) ?>" <?= $val('record_type') === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select><?= $field_error('record_type') ?></div>
+                <div class="resident-grid-full"><label class="form-label" for="title">Title <span class="resident-required" aria-hidden="true">*</span></label><input class="form-control<?= $field_class('title') ?>" id="title" name="title" maxlength="150" value="<?= e($val('title')) ?>" required placeholder="<?= $kind === 'incident' ? 'e.g. Flooding along the river in Purok 3' : 'e.g. Typhoon preparedness briefing' ?>" data-summary-label="Title"><?= $field_error('title') ?></div>
+                <?php // Where it is: right after the title, so the form starts with the affected areas. ?>
+                <div class="resident-grid-full" data-drr-areas<?= $kind === 'activity' ? ' data-empty-summary="Whole barangay"' : '' ?>>
+                    <?php if ($kind === 'incident'): ?>
+                    <span class="form-label" id="areas-label">Affected areas <span class="resident-required" aria-hidden="true">*</span></span>
+                    <div class="drr-checks<?= $field_class('area_ids') ?>" role="group" aria-labelledby="areas-label">
+                        <label class="form-check"><input class="form-check-input" type="checkbox" name="whole_barangay" value="1" <?= $whole_checked ? 'checked' : '' ?> data-drr-whole> <strong>Whole barangay</strong></label>
+                    </div>
+                    <span class="form-label drr-purok-label" id="puroks-label" data-drr-purok-label data-label-whole="Most affected puroks (need evacuation or rescue)" data-label-puroks="Affected puroks"><?= $whole_checked ? 'Most affected puroks (need evacuation or rescue)' : 'Affected puroks' ?></span>
+                    <?php else: ?>
+                    <span class="form-label" id="puroks-label">Puroks covered <span class="form-text d-inline">(optional)</span></span>
+                    <?php endif; ?>
+                    <div class="drr-checks<?= $field_class('area_ids') ?>" role="group" aria-labelledby="puroks-label">
+                        <?php foreach ($puroks as $purok): ?>
+                            <label class="form-check"><input class="form-check-input" type="checkbox" name="area_ids[]" value="<?= e((string) $purok['id']) ?>" <?= in_array((int) $purok['id'], $selected_puroks, true) ? 'checked' : '' ?> data-area-label="<?= e($purok['name']) ?>"> <?= e($purok['name']) ?><?= (int) $purok['is_active'] === 1 ? '' : ' (inactive)' ?></label>
+                        <?php endforeach; ?>
+                    </div>
+                    <input type="hidden" value="" data-drr-areas-summary data-summary-label="Affected areas">
+                    <div class="form-text" data-drr-areas-help><?= $kind === 'incident' ? 'Tick Whole barangay, the affected puroks, or both (then the puroks are the most affected ones). At least one is required.' : 'Only if the activity is for certain puroks. Leave blank if it is for the whole barangay.' ?></div>
+                    <?php if ($legacy_places !== []): ?><div class="form-text">Saved before as the area: <?= e(implode(', ', $legacy_places)) ?> (a building). <?= $kind === 'incident' ? 'Tick the affected puroks or Whole barangay' : 'Tick the puroks covered, or leave them blank for the whole barangay' ?><?= in_array($val('record_type'), disaster_venue_record_types(), true) ? ', and choose it as the Venue' : '' ?>.</div><?php endif; ?>
+                    <?= $field_error('area_ids') ?>
+                </div>
+                <?php if ($kind === 'incident'): ?>
+                <input type="hidden" name="record_type" value="incident" data-drr-type>
+                <?php else: ?>
+                <div><label class="form-label" for="record_type">Type of activity <span class="resident-required" aria-hidden="true">*</span></label><select class="form-select<?= $field_class('record_type') ?>" id="record_type" name="record_type" required data-drr-type data-summary-label="Type"><option value="">Select type</option><?php foreach ($types as $value => $label): ?><option value="<?= e($value) ?>" <?= $val('record_type') === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select><?= $field_error('record_type') ?></div>
+                <?php endif; ?>
                 <div data-drr-hazard-block data-types="<?= e(implode(',', disaster_hazard_record_types())) ?>"><label class="form-label" for="hazard_type">Hazard <span class="resident-required" aria-hidden="true">*</span></label><select class="form-select<?= $field_class('hazard_type') ?>" id="hazard_type" name="hazard_type" required data-summary-label="Hazard"><option value="">Select hazard</option><?php foreach ($hazards as $value => $label): ?><option value="<?= e($value) ?>" <?= $val('hazard_type') === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select><div class="form-text">For incidents and drills.</div><?= $field_error('hazard_type') ?></div>
                 <div data-drr-venue-block data-types="<?= e(implode(',', disaster_venue_record_types())) ?>"><label class="form-label" for="venue_name">Venue</label><div class="drr-search-box drr-venue-box" data-drr-venue data-action="disaster_venue_action.php" data-venues="<?= e(json_encode(array_map(static fn (array $row): array => ['id' => (int) $row['id'], 'name' => $row['name']], disaster_venue_suggestions($connection)), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)) ?>"><input class="form-control<?= $field_class('venue_name') ?>" id="venue_name" name="venue_name" maxlength="120" value="<?= e($val('venue_name')) ?>" placeholder="Type or choose a building" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="venue-list" data-drr-venue-input data-summary-label="Venue"><div class="case-lookup-results drr-dropdown" id="venue-list" role="listbox" aria-label="Venues" data-drr-venue-list hidden></div></div><div class="form-text" data-drr-venue-help>Building where it is held. Choose one, or type a new name to add it. Remove an old one with ×.</div><?= $field_error('venue_name') ?></div>
                 <div><label class="form-label" for="started_at">Start date &amp; time <span class="resident-required" aria-hidden="true">*</span></label><input class="form-control<?= $field_class('started_at') ?>" type="datetime-local" id="started_at" name="started_at" value="<?= e($datetime_val('started_at')) ?>" required data-drr-start data-summary-label="Start"><?= $field_error('started_at') ?></div>
@@ -170,30 +204,17 @@ require __DIR__ . '/layout/header.php';
                 <div><label class="form-label" for="status">Status <span class="resident-required" aria-hidden="true">*</span></label><select class="form-select<?= $field_class('status') ?>" id="status" name="status" required data-drr-status data-statuses="<?= e(json_encode($status_sets, JSON_THROW_ON_ERROR)) ?>" data-defaults="<?= e(json_encode($status_defaults, JSON_THROW_ON_ERROR)) ?>" data-summary-label="Status"><?php foreach ($status_options as $value => $label): ?><option value="<?= e($value) ?>" <?= $val('status') === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select><div class="form-text" data-drr-status-help><?= $val('record_type') === 'incident' ? 'Incident: Monitoring → Ongoing → Recovery → Closed.' : 'Activity: Planned → Ongoing → Completed or Cancelled.' ?></div><?= $field_error('status') ?></div>
                 <div><label class="form-label" for="handled_by">Handled by</label><select class="form-select<?= $field_class('handled_by') ?>" id="handled_by" name="handled_by" data-summary-label="Handled by"><option value="">Not assigned</option><?php foreach ($members as $member): ?><option value="<?= e((string) $member['id']) ?>" <?= $val('handled_by') === (string) $member['id'] ? 'selected' : '' ?>><?= e($member['name']) ?><?= $member['position'] ? ' — ' . e($member['position']) : '' ?><?= $member['archived_at'] !== null ? ' (archived)' : '' ?></option><?php endforeach; ?></select><div class="form-text"><?= $members === [] ? 'No BDRRMC members yet. Add them on ' : 'BDRRMC members from ' ?><a href="disaster_contacts.php">BDRRMC &amp; Hotlines</a>.</div><?= $field_error('handled_by') ?></div>
                 <div data-drr-alert-block data-types="<?= e(implode(',', disaster_hazard_record_types())) ?>"><label class="form-label" for="warning_level">Alert level</label><select class="form-select<?= $field_class('warning_level') ?>" id="warning_level" name="warning_level" data-summary-label="Alert level"><option value="">None</option><?php foreach ($alert_levels as $value => $label): ?><option value="<?= e($value) ?>" <?= $val('warning_level') === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select><div class="form-text">PAGASA wind signal or rainfall warning. For incidents and drills.</div><?= $field_error('warning_level') ?></div>
-                <div class="resident-grid-full" data-drr-areas>
-                    <span class="form-label" id="areas-label">Affected areas <span class="resident-required" aria-hidden="true">*</span></span>
-                    <div class="drr-checks<?= $field_class('area_ids') ?>" role="group" aria-labelledby="areas-label">
-                        <label class="form-check"><input class="form-check-input" type="checkbox" name="whole_barangay" value="1" <?= $whole_checked ? 'checked' : '' ?> data-drr-whole> <strong>Whole barangay</strong></label>
-                    </div>
-                    <span class="form-label drr-purok-label" id="puroks-label" data-drr-purok-label data-label-whole="Most affected puroks (need evacuation or rescue)" data-label-puroks="Affected puroks"><?= $whole_checked ? 'Most affected puroks (need evacuation or rescue)' : 'Affected puroks' ?></span>
-                    <div class="drr-checks<?= $field_class('area_ids') ?>" role="group" aria-labelledby="puroks-label">
-                        <?php foreach ($puroks as $purok): ?>
-                            <label class="form-check"><input class="form-check-input" type="checkbox" name="area_ids[]" value="<?= e((string) $purok['id']) ?>" <?= in_array((int) $purok['id'], $selected_puroks, true) ? 'checked' : '' ?> data-area-label="<?= e($purok['name']) ?>"> <?= e($purok['name']) ?><?= (int) $purok['is_active'] === 1 ? '' : ' (inactive)' ?></label>
-                        <?php endforeach; ?>
-                    </div>
-                    <input type="hidden" value="" data-drr-areas-summary data-summary-label="Affected areas">
-                    <div class="form-text" data-drr-areas-help>Tick Whole barangay, the affected puroks, or both (then the puroks are the most affected ones). At least one is required.</div>
-                    <?php if ($legacy_places !== []): ?><div class="form-text">Saved before as the area: <?= e(implode(', ', $legacy_places)) ?> (a building). Tick the affected puroks or Whole barangay<?= in_array($val('record_type'), disaster_venue_record_types(), true) ? ', and choose it as the Venue' : '' ?>.</div><?php endif; ?>
-                    <?= $field_error('area_ids') ?>
-                </div>
                 <div class="resident-grid-full" data-drr-description><label class="form-label" for="description" data-label-incident="What happened" data-label-activity="Description / Purpose"><?= $is_incident_form ? 'What happened' : 'Description / Purpose' ?></label><textarea class="form-control<?= $field_class('description') ?>" id="description" name="description" rows="3" maxlength="2000" placeholder="<?= $is_incident_form ? 'What happened' : 'What will be done and why' ?>" data-placeholder-incident="What happened" data-placeholder-activity="What will be done and why"><?= e($val('description')) ?></textarea><?= $field_error('description') ?></div>
                 <div class="resident-grid-full" data-drr-actions-field<?= $show_actions ? '' : ' hidden' ?>><label class="form-label" for="incident_details" data-label-incident="Actions taken" data-label-activity="Actions taken / Results"><?= $is_incident_form ? 'Actions taken' : 'Actions taken / Results' ?></label><textarea class="form-control<?= $field_class('incident_details') ?>" id="incident_details" name="incident_details" rows="3" maxlength="2000" placeholder="<?= $is_incident_form ? 'What the barangay did: rescue, evacuation, relief, clearing' : 'What was done and the results' ?>" data-placeholder-incident="What the barangay did: rescue, evacuation, relief, clearing" data-placeholder-activity="What was done and the results"><?= e($val('incident_details')) ?></textarea><?= $field_error('incident_details') ?></div>
             </div>
         </fieldset>
 
+        <?php // Incident Details (barangay action, affected and casualty counts) are rarely known when an incident is first
+        // recorded, so they are filled in later with Edit Incident (left blank / None when it is added). ?>
+        <?php if ($kind === 'incident' && $is_edit): ?>
         <fieldset class="resident-section" data-drr-incident>
             <legend>Incident Details</legend>
-            <p class="drr-hint">Shown for incidents only. Leave a count blank if it is not known yet.</p>
+            <p class="drr-hint">Leave a count blank if it is not known yet.</p>
             <div class="resident-grid">
                 <div><label class="form-label" for="barangay_action">Barangay action</label><select class="form-select<?= $field_class('barangay_action') ?>" id="barangay_action" name="barangay_action" data-summary-label="Barangay action"><?php foreach (disaster_barangay_actions() as $value => $label): ?><option value="<?= e($value) ?>" <?= $val('barangay_action') === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select><div class="form-text">What the barangay ordered, separate from the PAGASA alert level.</div><?= $field_error('barangay_action') ?></div>
                 <div><label class="form-label" for="affected_families">Affected families</label><input class="form-control<?= $field_class('affected_families') ?>" type="number" id="affected_families" name="affected_families" min="0" max="10000" step="1" inputmode="numeric" value="<?= e($val('affected_families')) ?>" data-summary-label="Affected families"><?= $field_error('affected_families') ?></div>
@@ -203,9 +224,10 @@ require __DIR__ . '/layout/header.php';
                 <div><label class="form-label" for="casualties_missing">Missing</label><input class="form-control<?= $field_class('casualties_missing') ?>" type="number" id="casualties_missing" name="casualties_missing" min="0" max="10000" step="1" inputmode="numeric" value="<?= e($val('casualties_missing')) ?>" data-summary-label="Missing"><?= $field_error('casualties_missing') ?></div>
             </div>
         </fieldset>
+        <?php endif; ?>
 
         <div class="form-actions">
-            <button class="btn btn-primary" type="submit" data-form-confirm="custom" data-dialog-summary="form" data-dialog-heading="<?= $is_edit ? 'Save changes to this record?' : 'Add this DRR record?' ?>" data-dialog-message="<?= $is_edit ? 'The changes will be recorded in the Audit Logs.' : 'A reference number will be assigned automatically.' ?>" data-dialog-confirm="<?= $is_edit ? 'Save Changes' : 'Add Record' ?>" data-dialog-dismiss="Cancel"><?= $is_edit ? 'Save Changes' : 'Add Record' ?></button>
+            <button class="btn btn-primary" type="submit" data-form-confirm="custom" data-dialog-summary="form" data-dialog-heading="<?= e($is_edit ? 'Save changes to this ' . strtolower($kind_label) . '?' : 'Add this ' . strtolower($kind_label) . '?') ?>" data-dialog-message="<?= $is_edit ? 'The changes will be recorded in the Audit Logs.' : 'A reference number will be assigned automatically.' ?>" data-dialog-confirm="<?= e($is_edit ? 'Save Changes' : 'Add ' . $kind_label) ?>" data-dialog-dismiss="Cancel"><?= e($is_edit ? 'Save Changes' : 'Add ' . $kind_label) ?></button>
             <a class="btn btn-light" href="<?= e($cancel) ?>" data-form-confirm="custom" data-dialog-heading="Discard changes?" data-dialog-message="Are you sure you want to leave this form? Any unsaved changes will be lost." data-dialog-confirm="Discard Changes" data-dialog-danger="true">Cancel</a>
         </div>
     </form>

@@ -74,7 +74,7 @@ require __DIR__ . '/layout/header.php';
                         <tr>
                             <td class="resident-name drr-nowrap"><?= e($row['payout_no']) ?></td>
                             <td><?= e(mb_strimwidth($row['title'], 0, 80, '…')) ?><span class="drr-sub drr-muted"><?= e(assistance_payout_group_label($row)) ?> · <?= e($row['purok'] !== null ? residents_purok_label((string) $row['purok']) : 'All Puroks') ?><?= $row['incident_reference'] ? ' · ' . e($row['incident_reference']) : '' ?></span></td>
-                            <td><?= e(assistance_category_label($row['assistance_type'])) ?><span class="drr-sub drr-muted"><?= $row['assistance_form'] === 'cash' ? e(assistance_peso($row['cash_amount'])) . ' each' : 'In-kind items' ?></span></td>
+                            <td><?= e(assistance_category_label($row['assistance_type'])) ?><span class="drr-sub drr-muted"><?= $row['assistance_form'] === 'cash' ? e(assistance_peso($row['cash_amount'])) . ' each' : 'Inventory items' ?></span></td>
                             <td class="drr-nowrap"><?= e(disaster_format_date($row['scheduled_on'])) ?></td>
                             <td><?= assistance_payout_meter((int) $p['given'], $live) ?><span class="drr-sub drr-muted"><?= e(number_format((int) $p['waiting'])) ?> waiting<?= (int) $p['void'] > 0 ? ' · ' . e(number_format((int) $p['void'])) . ' not claimed / void' : '' ?></span></td>
                             <td><?= assistance_payout_status_badge($row['status']) ?></td>

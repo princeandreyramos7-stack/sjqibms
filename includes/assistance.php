@@ -20,13 +20,18 @@ require_once __DIR__ . '/disaster_recovery.php';   // incidents, evacuations, da
 // Access: role_can('assistance.manage') records, edits, voids and closes payouts (System Administrator, Secretary,
 // Officials, Punong Barangay); role_can('assistance.release') also marks Scheduled assistance as Given and uploads proof
 // (the Treasurer, as the officer who releases cash and supplies). Everyone with the menu item can view and print.
-// The Treasurer never sees Medical or Medicine Assistance, nor records with Medical inventory items (health information
-// stays with the Health Workers; see assistance_hidden_sql()).
+// The Treasurer and the Secretary never see Medical or Medicine Assistance, nor records with Medical inventory items
+// (health information stays with the Health Workers; same rule as Inventory's inventory_hide_medical(); see
+// assistance_hidden_sql()). The Secretary, who records assistance, is not offered Medical or Medical items either.
 
-const ASSISTANCE_MAX_LINES = 10;
+const ASSISTANCE_MAX_LINES = 30;   // items ticked on one record
+// Most names that can be ticked for one payout (Group → Only the names I select).
+const ASSISTANCE_MAX_PICK = 2000;
 const ASSISTANCE_PURPOSE_MIN = 10;
 const ASSISTANCE_FILE_MAX_BYTES = 10 * 1024 * 1024;
 const ASSISTANCE_SENIOR_AGE = 60;
+// Age at or above which (or with no birth date) a resident is flagged "Check birth date" in the beneficiary lists.
+const ASSISTANCE_BIRTH_CHECK_AGE = 120;
 
 function assistance_ready(PDO $connection): bool
 {
@@ -90,12 +95,21 @@ function assistance_payouts_ready(?PDO $connection = null): bool
     return $ready;
 }
 
-// ── Health information (the Treasurer) ──────────────────────────────────────────
+// ── Health information (the Treasurer and the Secretary) ───────────────────────
 
-// The Treasurer never sees Medical or Medicine Assistance, nor any record with a Medical inventory item.
+// The Treasurer and the Secretary never see Medical or Medicine Assistance, nor any record with a Medical inventory
+// item (as in Inventory, where both never see the Medical category; see inventory_hide_medical()).
 function assistance_hide_health(): bool
 {
-    return has_role('treasurer');
+    return has_role('treasurer', 'secretary');
+}
+
+// Extra WHERE condition (" AND ...") on an inventory_items alias that leaves out Medical items for the Treasurer and
+// the Secretary; '' for everyone else. Built from constants only (no user input).
+function assistance_hidden_items_sql(string $alias = 'i'): string
+{
+    if (!assistance_hide_health()) return '';
+    return " AND NOT EXISTS (SELECT 1 FROM inventory_categories hc WHERE hc.id = $alias.category_id AND hc.name = 'Medical')";
 }
 
 function assistance_health_categories(): array
@@ -120,7 +134,7 @@ function assistance_record_visible(PDO $connection, array $entry): bool
     return (int) $statement->fetchColumn() === 1;
 }
 
-// Categories offered in filters (the Treasurer's lists have no Medical or Medicine Assistance).
+// Categories offered in filters (the Treasurer's and the Secretary's lists have no Medical or Medicine Assistance).
 function assistance_visible_categories(): array
 {
     return assistance_hide_health() ? array_diff_key(assistance_categories(), array_flip(assistance_health_categories())) : assistance_categories();
@@ -128,25 +142,90 @@ function assistance_visible_categories(): array
 
 // ── Lists ───────────────────────────────────────────────────────────────────────
 
+// The categories offered on the form. Rice is recorded under Food, Medicine under Medical and Cash Assistance under
+// Financial (the Form of assistance already says Cash or In-kind).
 function assistance_categories(): array
 {
-    return ['medical' => 'Medical Assistance', 'educational' => 'Educational Assistance', 'food' => 'Food Assistance', 'cash' => 'Cash Assistance', 'rice' => 'Rice Assistance', 'hygiene' => 'Hygiene Assistance', 'medicine' => 'Medicine Assistance', 'other' => 'Other'];
+    return ['food' => 'Food Assistance', 'educational' => 'Educational Assistance', 'medical' => 'Medical Assistance', 'hygiene' => 'Hygiene Assistance', 'financial' => 'Financial Assistance', 'other' => 'Other'];
 }
 
-// Includes the labels of values kept from the first version of the module (never offered on the form).
+// Categories no longer offered: older records keep them and still show their label.
+function assistance_retired_categories(): array
+{
+    return ['rice' => 'Rice Assistance', 'medicine' => 'Medicine Assistance', 'cash' => 'Cash Assistance', 'burial' => 'Burial Assistance'];
+}
+
 function assistance_category_label(?string $category): string
 {
-    return (assistance_categories() + ['financial' => 'Financial Assistance', 'burial' => 'Burial Assistance'])[(string) $category] ?? ucfirst((string) $category);
+    return (assistance_categories() + assistance_retired_categories())[(string) $category] ?? ucfirst((string) $category);
+}
+
+// The stored values a category filter matches: Food includes the older Rice records, Medical the older Medicine
+// records and Financial the older Cash Assistance records.
+function assistance_category_members(string $category): array
+{
+    return ['food' => ['food', 'rice'], 'medical' => ['medical', 'medicine'], 'financial' => ['financial', 'cash']][$category] ?? [$category];
+}
+
+// SQL for a category filter with named placeholders (:{$prefix}0, :{$prefix}1 …). Returns [sql, params].
+function assistance_category_filter(string $column, string $category, string $prefix): array
+{
+    $params = [];
+    foreach (assistance_category_members($category) as $index => $value) $params[$prefix . $index] = $value;
+    return [$column . ' IN (:' . implode(', :', array_keys($params)) . ')', $params];
+}
+
+// Dropdown options: the categories offered (short names) plus, when editing, an older category the record still has.
+// The Secretary is not offered Medical (assistance_visible_categories()).
+function assistance_category_options(?string $current = null): array
+{
+    $options = array_map(static fn (string $label): string => str_replace(' Assistance', '', $label), assistance_visible_categories());
+    if ($current !== null && $current !== '' && !array_key_exists($current, $options)) $options[$current] = str_replace(' Assistance', '', assistance_category_label($current)) . ' (no longer offered)';
+    return $options;
 }
 
 function assistance_forms(): array
 {
-    return ['cash' => 'Cash', 'in_kind' => 'In-kind (Inventory item)'];
+    return ['cash' => 'Cash', 'in_kind' => 'Inventory item'];
 }
 
 function assistance_sources(): array
 {
     return ['barangay_fund' => 'Barangay Fund', 'barangay_inventory' => 'Barangay Inventory', 'donation' => 'Donation', 'municipal_government' => 'Municipal Government', 'provincial_government' => 'Provincial Government', 'national_agency' => 'National Government Agency', 'ngo' => 'NGO', 'other' => 'Other'];
+}
+
+// Where the CASH came from, grouped for the dropdown. In-kind assistance always comes from Barangay Inventory (the items
+// are deducted from stock; where each item came from is its Source of funds in Inventory), so it is not chosen. NGO is
+// recorded under Donation now; older NGO records keep their label. $current: a value an edited record already has.
+function assistance_source_groups(?string $current = null): array
+{
+    $groups = [
+        'Barangay' => ['barangay_fund' => 'Barangay Fund'],
+        'Government' => ['municipal_government' => 'Municipal Government', 'provincial_government' => 'Provincial Government', 'national_agency' => 'National Government Agency'],
+        'Donor and others' => ['donation' => 'Donation (person, company or NGO)', 'other' => 'Other'],
+    ];
+    if ($current !== null && $current !== '' && $current !== 'barangay_inventory' && !array_key_exists($current, assistance_cash_sources())) $groups['Earlier value'] = [$current => (assistance_sources()[$current] ?? $current) . ' (no longer offered)'];
+    return $groups;
+}
+
+function assistance_cash_sources(): array
+{
+    return ['barangay_fund' => true, 'municipal_government' => true, 'provincial_government' => true, 'national_agency' => true, 'donation' => true, 'other' => true];
+}
+
+// Source filter (list and report): Donation includes the older NGO records.
+function assistance_source_filter_options(): array
+{
+    $labels = assistance_sources();
+    return ['barangay_fund' => $labels['barangay_fund'], 'barangay_inventory' => 'Barangay Inventory', 'municipal_government' => $labels['municipal_government'], 'provincial_government' => $labels['provincial_government'], 'national_agency' => $labels['national_agency'], 'donation' => 'Donation (incl. NGO)', 'other' => $labels['other']];
+}
+
+// SQL for a source filter with named placeholders. Returns [sql, params].
+function assistance_source_filter(string $column, string $source, string $prefix): array
+{
+    $params = [];
+    foreach ($source === 'donation' ? ['donation', 'ngo'] : [$source] as $index => $value) $params[$prefix . $index] = $value;
+    return [$column . ' IN (:' . implode(', :', array_keys($params)) . ')', $params];
 }
 
 // Sources whose details (donor, NGO or other giver) are required.
@@ -204,14 +283,34 @@ function assistance_sector_id(string $group): ?int
     return isset(assistance_sector_groups()[$group]) ? (int) substr($group, 7) : null;
 }
 
-// Who a payout was for: the group name, or the sector name for a sector payout.
+// Who a payout was for: the group name (the sector name for a sector payout), with "(selected names)" when only the
+// names ticked on the form received it.
 function assistance_payout_group_label(array $payout): string
 {
     if ($payout['recipient_group'] === 'sector') {
         $sector = assistance_sector_rows()[(int) ($payout['sector_id'] ?? 0)] ?? null;
-        return $sector === null ? 'Sector' : $sector['name'] . ($sector['archived'] ? ' (archived sector)' : '');
+        $label = $sector === null ? 'Sector' : $sector['name'] . ($sector['archived'] ? ' (archived sector)' : '');
+    } else {
+        $label = assistance_payout_groups()[$payout['recipient_group']] ?? (string) $payout['recipient_group'];
     }
-    return assistance_payout_groups()[$payout['recipient_group']] ?? (string) $payout['recipient_group'];
+    if (($payout['recipient_mode'] ?? 'everyone') !== 'selected') return $label;
+    // Ticked one by one (Individual, Household, or older payouts of a group with only the names selected).
+    return ['all' => 'Selected residents', 'households' => 'Selected households'][$payout['recipient_group']] ?? $label . ' (selected names)';
+}
+
+// Names of the residents (or households) ticked on the form, kept when the form is shown again: id => name.
+function assistance_pick_names(PDO $connection, bool $households, array $ids): array
+{
+    $ids = array_values(array_map('intval', $ids));
+    if ($ids === []) return [];
+    $marks = implode(', ', array_fill(0, count($ids), '?'));
+    $statement = $connection->prepare($households
+        ? "SELECT h.id, h.household_no, hr.first_name, hr.middle_name, hr.last_name, hr.suffix FROM households h LEFT JOIN residents hr ON hr.id = h.household_head_resident_id WHERE h.id IN ($marks)"
+        : "SELECT id, first_name, middle_name, last_name, suffix FROM residents WHERE id IN ($marks)");
+    $statement->execute($ids);
+    $names = [];
+    foreach ($statement->fetchAll() as $row) $names[(int) $row['id']] = $households ? assistance_household_label($row) : residents_full_name($row);
+    return $names;
 }
 
 function assistance_payout_statuses(): array
@@ -423,17 +522,31 @@ function assistance_history(PDO $connection, array $entry, int $limit = 10): arr
 
 // ── Inventory and Finance ───────────────────────────────────────────────────────
 
+// What a supply is given for (Inventory's "Used for Relief & Assistance"), or NULL before that migration.
+function assistance_use_column(PDO $connection): string
+{
+    return inventory_assistance_use_ready($connection) ? 'i.assistance_use' : 'NULL AS assistance_use';
+}
+
+// The current category an older one is recorded under (Rice: Food, Medicine: Medical, Cash Assistance: Financial).
+function assistance_category_canonical(string $category): string
+{
+    return ['rice' => 'food', 'medicine' => 'medical', 'cash' => 'financial'][$category] ?? $category;
+}
+
 // Supplies that can be given out now (same rule as Inventory's Issue Supplies).
 function assistance_supplies(PDO $connection): array
 {
-    $rows = $connection->query("SELECT i.id, i.item_code, i.name, i.item_type, i.quantity, i.unit, i.status, i.archived_at FROM inventory_items i WHERE i.item_type = 'supply' AND i.archived_at IS NULL AND i.quantity > 0 ORDER BY i.name")->fetchAll();
+    $rows = $connection->query("SELECT i.id, i.item_code, i.name, i.item_type, i.quantity, i.unit, i.status, i.archived_at, " . assistance_use_column($connection) . " FROM inventory_items i WHERE i.item_type = 'supply' AND i.archived_at IS NULL AND i.quantity > 0" . assistance_hidden_items_sql('i') . " ORDER BY i.name")->fetchAll();
     return array_values(array_filter($rows, 'inventory_can_issue'));
 }
 
 // Items that may be planned on a Scheduled record: every supply that is not archived (stock is checked when given).
+// The Treasurer and the Secretary never see Medical items here (assistance_hidden_items_sql()); a Medical item posted
+// anyway is refused, as it is not in this list.
 function assistance_plannable_items(PDO $connection): array
 {
-    return $connection->query("SELECT i.id, i.item_code, i.name, i.quantity, i.unit, i.status FROM inventory_items i WHERE i.item_type = 'supply' AND i.archived_at IS NULL ORDER BY i.name")->fetchAll();
+    return $connection->query("SELECT i.id, i.item_code, i.name, i.quantity, i.unit, i.status, " . assistance_use_column($connection) . " FROM inventory_items i WHERE i.item_type = 'supply' AND i.archived_at IS NULL" . assistance_hidden_items_sql('i') . " ORDER BY i.name")->fetchAll();
 }
 
 // Released disbursements (DV) with the cash not yet linked to other assistance. Only the reference, release date, amount
@@ -547,18 +660,59 @@ function assistance_lines(array $input): array
     return $lines;
 }
 
+// Puroks affected by each incident (its Affected areas in Disaster Management): incident id => ['all'] for the whole
+// barangay, or the Purok values. An incident at a place only (a school, the hall) has none. Used to set the Purok of
+// the beneficiary list when the incident is chosen.
+function assistance_incident_puroks(PDO $connection, array $incident_ids): array
+{
+    $ids = array_values(array_unique(array_map('intval', $incident_ids)));
+    if ($ids === []) return [];
+    static $linked = null;
+    if ($linked === null) $linked = (int) $connection->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'drr_record_areas'")->fetchColumn() === 1;
+    $marks = implode(', ', array_fill(0, count($ids), '?'));
+    // Several affected areas (drr_record_areas); a record without them uses its main area.
+    $statement = $connection->prepare($linked
+        ? "SELECT d.id, a.area_type, a.purok, a.sort_order FROM drr_records d INNER JOIN drr_areas a ON a.id = d.area_id WHERE d.id IN ($marks) AND NOT EXISTS (SELECT 1 FROM drr_record_areas x WHERE x.record_id = d.id)
+           UNION ALL SELECT ra.record_id, a.area_type, a.purok, a.sort_order FROM drr_record_areas ra INNER JOIN drr_areas a ON a.id = ra.area_id WHERE ra.record_id IN ($marks) ORDER BY sort_order"
+        : "SELECT d.id, a.area_type, a.purok, a.sort_order FROM drr_records d INNER JOIN drr_areas a ON a.id = d.area_id WHERE d.id IN ($marks)");
+    $statement->execute($linked ? array_merge($ids, $ids) : $ids);
+    $puroks = [];
+    foreach ($statement->fetchAll() as $row) {
+        $id = (int) $row['id'];
+        if ($row['area_type'] === 'all_puroks') $puroks[$id] = ['all'];
+        elseif ($row['area_type'] === 'purok' && trim((string) $row['purok']) !== '' && ($puroks[$id] ?? []) !== ['all']) $puroks[$id][] = (string) $row['purok'];
+    }
+    return array_map(static fn (array $list): array => array_values(array_unique($list)), $puroks);
+}
+
+// The Beneficiary choice of the form: 'household', 'resident', a payout group key, or 'group' (no group chosen yet).
+function assistance_beneficiary_choice(array $input): string
+{
+    $type = (string) ($input['beneficiary_type'] ?? '');
+    if ($type === 'group') {
+        $group = (string) ($input['beneficiary_group'] ?? '');
+        return array_key_exists($group, assistance_payout_groups()) ? $group : 'group';
+    }
+    return in_array($type, array_merge(array_keys(assistance_payout_groups()), ['resident', 'household']), true) ? $type : 'resident';
+}
+
 // Values of the form (strings, as typed).
 function assistance_input(array $input): array
 {
     return [
         'record_as' => (string) ($input['record_as'] ?? 'given') === 'scheduled' ? 'scheduled' : 'given',
-        // The Beneficiary buttons: a payout group — All residents (all), All households (households), PWD, Solo Parent,
-        // Senior Citizens — where everyone in it receives it, or One resident (resident) or Household.
-        'beneficiary_choice' => in_array((string) ($input['beneficiary_type'] ?? ''), array_merge(array_keys(assistance_payout_groups()), ['resident', 'household']), true) ? (string) $input['beneficiary_type'] : 'resident',
+        // Beneficiary: Household, One resident (a link for one resident), or Group with the group chosen from the list
+        // (beneficiary_group): All residents, All households, PWD, Solo Parent, Senior Citizens or an added sector
+        // (sector_<id>). A group sent directly as beneficiary_type (older links) is accepted too. 'group' with no
+        // valid group chosen stays 'group' (an error on save).
+        'beneficiary_choice' => assistance_beneficiary_choice($input),
         'beneficiary_type' => (string) ($input['beneficiary_type'] ?? 'resident') === 'household' ? 'household' : 'resident',
         'resident_id' => trim((string) ($input['resident_id'] ?? '')),
         'household_id' => trim((string) ($input['household_id'] ?? '')),
         'group_purok' => residents_collapse((string) ($input['group_purok'] ?? 'all')),   // PWD / Solo Parent: 'all' or one Purok
+        // Group: everyone in it, or only the names ticked (resident ids, or household ids for All households).
+        'group_pick' => (string) ($input['group_pick'] ?? '') === 'selected' ? 'selected' : 'everyone',
+        'selected_ids' => array_values(array_unique(array_filter(array_map(static fn ($id): int|false => filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]), array_slice(is_array($input['selected_ids'] ?? null) ? $input['selected_ids'] : [], 0, ASSISTANCE_MAX_PICK)), static fn ($id): bool => $id !== false))),
         'incident_id' => trim((string) ($input['incident_id'] ?? '')),
         'assistance_type' => (string) ($input['assistance_type'] ?? ''),
         'assistance_form' => (string) ($input['assistance_form'] ?? ''),
@@ -586,7 +740,7 @@ function assistance_values_from(array $entry, array $lines): array
         'record_as' => $entry['status'] === 'scheduled' ? 'scheduled' : 'given',
         'beneficiary_choice' => $entry['household_id'] !== null ? 'household' : 'resident',
         'beneficiary_type' => $entry['household_id'] !== null ? 'household' : 'resident',
-        'resident_id' => (string) ($entry['resident_id'] ?? ''), 'household_id' => (string) ($entry['household_id'] ?? ''), 'group_purok' => 'all',
+        'resident_id' => (string) ($entry['resident_id'] ?? ''), 'household_id' => (string) ($entry['household_id'] ?? ''), 'group_purok' => 'all', 'group_pick' => 'everyone', 'selected_ids' => [],
         'incident_id' => (string) ($entry['incident_id'] ?? ''), 'assistance_type' => (string) $entry['assistance_type'], 'assistance_form' => assistance_form_of($entry),
         'cash_amount' => (string) ($entry['cash_amount'] ?? ''), 'source' => (string) ($entry['source'] ?? ''), 'source_details' => (string) ($entry['source_details'] ?? ''),
         'finance_transaction_id' => (string) ($entry['finance_transaction_id'] ?? ''), 'purpose' => (string) $entry['purpose'], 'given_on' => (string) $entry['given_on'],
@@ -647,11 +801,19 @@ function assistance_validate(PDO $connection, array $input, ?array $existing = n
     }
 
     if (!$limited) {
-        if (!array_key_exists($values['assistance_type'], assistance_categories())) $errors['assistance_type'] = 'Select the assistance category.';
+        // An edit may keep an older category the record already has (Rice, Medicine, Cash Assistance).
+        if (!array_key_exists($values['assistance_type'], assistance_categories()) && !($existing !== null && $values['assistance_type'] === (string) $existing['assistance_type'])) $errors['assistance_type'] = 'Select the assistance category.';
+        // Health information stays with the Health Workers: the Secretary (and the Treasurer) never record Medical.
+        elseif (assistance_hide_health() && in_array($values['assistance_type'], assistance_health_categories(), true)) $errors['assistance_type'] = 'Medical Assistance is recorded by the System Administrator, the Punong Barangay or an Official. Select another category.';
         if (!array_key_exists($values['assistance_form'], assistance_forms())) $errors['assistance_form'] = 'Select the form of assistance.';
-        if (!array_key_exists($values['source'], assistance_sources())) $errors['source'] = 'Select the source.';
+        // In-kind: always Barangay Inventory. Cash: one of the cash sources (an edit may keep an older one such as NGO).
+        if ($values['assistance_form'] === 'in_kind') $values['source'] = 'barangay_inventory';
+        elseif (!isset(assistance_cash_sources()[$values['source']]) && !($existing !== null && $values['source'] === (string) $existing['source'] && array_key_exists($values['source'], assistance_sources()) && $values['source'] !== 'barangay_inventory')) $errors['source'] = 'Select where the cash came from.';
         // Combinations that contradict themselves (the other category / form pairs are allowed, e.g. cash for medicine).
-        if (!isset($errors['assistance_type']) && $values['assistance_type'] === 'cash' && $values['assistance_form'] === 'in_kind') $errors['assistance_type'] = 'Cash Assistance is given as Cash. Choose another category for Inventory items (e.g. Food or Rice Assistance).';
+        if (!isset($errors['assistance_type']) && in_array($values['assistance_type'], ['financial', 'cash'], true) && $values['assistance_form'] === 'in_kind') $errors['assistance_type'] = 'Financial Assistance is given as Cash. Choose another category for Inventory items (e.g. Food).';
+        // Food and Hygiene are goods: given as Inventory items, not cash (an edit may keep what an older record has).
+        $kept_cash = $existing !== null && $values['assistance_type'] === (string) $existing['assistance_type'] && assistance_form_of($existing) === 'cash';
+        if (!isset($errors['assistance_type']) && in_array($values['assistance_type'], ['food', 'rice', 'hygiene'], true) && $values['assistance_form'] === 'cash' && !$kept_cash) $errors['assistance_type'] = 'Food and Hygiene are given as Inventory items. For cash, choose Financial, ' . (assistance_hide_health() ? '' : 'Medical, ') . 'Educational or Other.';
         if (!isset($errors['source']) && $values['source'] === 'barangay_inventory' && $values['assistance_form'] === 'cash') $errors['source'] = 'Barangay Inventory gives items, not cash. Choose where the cash came from (e.g. Barangay Fund).';
     }
     // Who gave it must be known for donations, NGOs and other sources (name of the donor, organization or program).
@@ -677,14 +839,25 @@ function assistance_validate(PDO $connection, array $input, ?array $existing = n
             foreach ($values['lines'] as $line) {
                 $item_id = filter_var($line['item_id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
                 $quantity = filter_var($line['quantity'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 100000]]);
-                if (!$item_id || $quantity === false) { $errors['items'] = 'Each line needs an item and a whole-number quantity of at least 1.'; continue; }
+                if (!$item_id || $quantity === false) { $errors['items'] = 'Enter a whole-number quantity of at least 1 for each ticked item.'; continue; }
                 $resolved['wanted'][$item_id] = ($resolved['wanted'][$item_id] ?? 0) + $quantity;
             }
-            if ($resolved['wanted'] === [] && !isset($errors['items'])) $errors['items'] = 'Add at least one item.';
+            if (count(is_array($input['item_id'] ?? null) ? $input['item_id'] : []) > ASSISTANCE_MAX_LINES) $errors['items'] = 'Tick up to ' . ASSISTANCE_MAX_LINES . ' items for one record.';
+            if ($resolved['wanted'] === [] && !isset($errors['items'])) $errors['items'] = 'Tick at least one item and enter its quantity.';
             if (!isset($errors['items'])) {
                 $known = array_column(assistance_plannable_items($connection), null, 'id');
+                // Items already on a Scheduled record may stay even if Inventory now marks them for something else.
+                $had = $existing !== null ? array_map('intval', array_column(assistance_items($connection, (int) $existing['id']), 'item_id')) : [];
+                $wanted_use = assistance_category_canonical($values['assistance_type']);
                 foreach ($resolved['wanted'] as $item_id => $quantity) {
                     if (!isset($known[$item_id])) { $errors['items'] = 'Select items from the Inventory list.'; break; }
+                    $use = $known[$item_id]['assistance_use'];
+                    if ($use !== null && $use !== $wanted_use && !in_array((int) $item_id, $had, true) && !isset($errors['assistance_type'])) {
+                        $errors['items'] = $use === 'none'
+                            ? $known[$item_id]['name'] . ' is marked "Not for assistance" in Inventory. Choose another item.'
+                            : $known[$item_id]['name'] . ' is marked for ' . (inventory_assistance_uses()[$use] ?? $use) . ' in Inventory. Choose an item for ' . str_replace(' Assistance', '', assistance_category_label($values['assistance_type'])) . ', or change the category.';
+                        break;
+                    }
                     if ($values['record_as'] === 'given' && $quantity > (int) $known[$item_id]['quantity']) { $errors['items'] = 'Only ' . number_format((int) $known[$item_id]['quantity']) . ' ' . $known[$item_id]['unit'] . ' of ' . $known[$item_id]['name'] . ' are on hand.'; break; }
                 }
             }
@@ -703,7 +876,7 @@ function assistance_validate(PDO $connection, array $input, ?array $existing = n
     }
     if (!$group && !isset($errors['received_by']) && $resolved['beneficiary'] !== null && ($error = assistance_receiver_error($connection, $values['beneficiary_type'], (int) $resolved['beneficiary']['id'], $resolved['name'], $values['received_by'], $values['receiver_relationship'])) !== null) $errors['receiver_relationship'] = $error;
     if (!$group && $values['receiver_relationship'] !== '' && (mb_strlen($values['receiver_relationship']) > 60 || !preg_match("/^\p{L}[\p{L}\p{M}\s.,'\-\/]*$/u", $values['receiver_relationship']))) $errors['receiver_relationship'] = 'Enter the relationship in words (up to 60 characters), e.g. Daughter.';
-    if ($values['document_no'] !== '' && (mb_strlen($values['document_no']) > 60 || !preg_match('/^[\p{L}0-9][\p{L}0-9 .\/#\-]*$/u', $values['document_no']))) $errors['document_no'] = 'Enter a reference of up to 60 letters, numbers, spaces, dots, slashes, # or dashes.';
+    if ($values['document_no'] !== '' && (mb_strlen($values['document_no']) > 60 || !preg_match('/^[\p{L}0-9][\p{L}0-9 .\/#\-]*$/u', $values['document_no']))) $errors['document_no'] = 'Enter the slip or voucher no. with up to 60 letters, numbers, spaces, dots, slashes, # or dashes.';
     if (mb_strlen($values['remarks']) > 500) $errors['remarks'] = 'Keep the remarks to 500 characters.';
 
     // Same beneficiary again (not void): same incident, or same purpose when no incident. Checked for a new record, and
@@ -808,8 +981,16 @@ function assistance_transaction(PDO $connection, callable $work, array $values):
 // or all Puroks). Returns ['id', 'message'], ['redirect', 'message'] (group) or ['errors', 'values'].
 function assistance_create(PDO $connection, array $input): array
 {
-    $choice = assistance_input($input)['beneficiary_choice'];
+    $chosen = assistance_input($input);
+    $choice = $chosen['beneficiary_choice'];
     if (array_key_exists($choice, assistance_payout_groups())) return assistance_create_group($connection, $input, $choice);
+    // Household or Individual with two or more ticked (a fire in one Purok, educational assistance for some students):
+    // one payout of Scheduled records, for the households or residents selected. One ticked is the usual single record.
+    if (in_array($choice, ['household', 'resident'], true) && count($chosen['selected_ids']) > 1) return assistance_create_group($connection, $input, $choice === 'household' ? 'households' : 'all', true);
+    if ($choice === 'group') {
+        $checked = assistance_validate($connection, $input, null, true);
+        return ['errors' => ['beneficiary' => 'Select the group that receives it.'] + $checked['errors'], 'values' => $checked['values']];
+    }
     $checked = assistance_validate($connection, $input);
     if ($checked['errors'] !== []) return ['errors' => $checked['errors'], 'values' => $checked['values']];
     $values = $checked['values'];
@@ -859,7 +1040,9 @@ function assistance_group_noun(string $group): string
 // representative) claim it, and only then are the items deducted from stock. After the payouts migration the records
 // are kept together as one payout (PAY-…), with its progress, Distribution Sheet, proof files and Close Payout.
 // All households: a household claims once per incident (or purpose), so households that already have it are left out.
-function assistance_create_group(PDO $connection, array $input, string $group): array
+// $chosen: Household or Individual with several ticked (from any Purok); they are checked against all open households
+// or active residents, and the payout is for their Purok when they are all in one.
+function assistance_create_group(PDO $connection, array $input, string $group, bool $chosen = false): array
 {
     $input['record_as'] = 'scheduled';
     $checked = assistance_validate($connection, $input, null, true);
@@ -868,16 +1051,60 @@ function assistance_create_group(PDO $connection, array $input, string $group): 
     $errors = $checked['errors'];
     $households = $group === 'households';
     $label = assistance_group_noun($group);
-    $purok = $values['group_purok'];
+    $purok = $chosen ? 'all' : $values['group_purok'];
     if ($purok !== 'all' && !in_array($purok, disaster_vulnerable_puroks($connection), true)) $errors['beneficiary'] = 'Select a Purok, or All Puroks.';
     $recipients = isset($errors['beneficiary']) ? [] : assistance_group_recipients($connection, $group, $purok);
-    $place = $purok === 'all' ? 'the barangay' : residents_purok_label($purok);
+    $picked = $chosen || $values['group_pick'] === 'selected';
+    // An incident chosen: only the Puroks it affected (its Affected areas in Disaster Management) receive it. The whole
+    // barangay, or an incident at a place only, limits nothing.
+    $incident_id = $resolved['incident_id'] !== null ? (int) $resolved['incident_id'] : null;
+    $affected = $incident_id !== null ? (assistance_incident_puroks($connection, [$incident_id])[$incident_id] ?? []) : [];
+    $area_only = $affected !== [] && $affected !== ['all'] ? $affected : null;
+    $area_names = $area_only !== null ? implode(', ', array_map('residents_purok_label', $area_only)) : '';
+    if ($area_only !== null && !isset($errors['beneficiary'])) {
+        if ($purok !== 'all' && !in_array($purok, $area_only, true)) $errors['beneficiary'] = residents_purok_label($purok) . ' is not an affected area of this incident (' . $area_names . '). Choose an affected Purok, or change the incident.';
+        else {
+            $inside = static fn (array $r): bool => in_array((string) $r['purok'], $area_only, true);
+            if ($picked) {
+                $wanted = array_flip($values['selected_ids']);
+                $outside = count(array_filter($recipients, static fn (array $r): bool => isset($wanted[(int) $r['id']]) && !$inside($r)));
+                if ($outside > 0) $errors['beneficiary'] = $outside . ' of the selected ' . ($chosen ? ($households ? 'households' : 'residents') : 'names') . ' ' . ($outside === 1 ? 'is' : 'are') . ' outside the affected area of this incident (' . $area_names . '). Untick them, or change the incident.';
+            }
+            $recipients = array_values(array_filter($recipients, $inside));
+            if ($purok === 'all' && count($area_only) === 1) $purok = $area_only[0];
+        }
+    }
+    $place = $purok === 'all' ? ($area_only !== null ? $area_names : 'the barangay') : residents_purok_label($purok);
     if (!isset($errors['beneficiary']) && $recipients === []) $errors['beneficiary'] = match ($group) {
         'all' => 'There are no active residents in ' . $place . '.',
         'households' => 'There are no open households with active members in ' . $place . '.',
         'senior' => 'No active residents aged ' . ASSISTANCE_SENIOR_AGE . ' or above are recorded in ' . $place . '. Check the birth dates on the resident profiles.',
         default => 'No active residents are recorded as ' . $label . ' in ' . $place . '. Tick ' . $label . ' under Sector on the resident profiles first.',
     };
+    // Only the names ticked (educational assistance and other assistance for some of the group): each must still be
+    // in the group and Purok chosen.
+    if ($picked && !isset($errors['beneficiary']) && $recipients !== []) {
+        if ($values['selected_ids'] === []) $errors['beneficiary'] = 'Tick the names that receive it, or choose Everyone in the group.';
+        else {
+            $wanted = array_flip($values['selected_ids']);
+            $kept = array_values(array_filter($recipients, static fn (array $r): bool => isset($wanted[(int) $r['id']])));
+            $missing = count($values['selected_ids']) - count($kept);
+            if ($missing > 0) $errors['beneficiary'] = $chosen
+                ? ($households
+                    ? $missing . ' of the selected households ' . ($missing === 1 ? 'is' : 'are') . ' closed or no longer have active members. Check the list and tick the households again.'
+                    : $missing . ' of the selected residents ' . ($missing === 1 ? 'is' : 'are') . ' no longer active. Check the list and tick the residents again.')
+                : $missing . ' of the selected ' . ($missing === 1 ? 'name is' : 'names are') . ' no longer in ' . $label . ' in ' . $place . '. Check the list and tick the names again.';
+            $recipients = $kept;
+        }
+    }
+    // Households or residents ticked one by one: the payout is for their Purok when they are all in one.
+    if ($chosen && $recipients !== []) {
+        $puroks = array_values(array_unique(array_map(static fn (array $h): string => (string) $h['purok'], $recipients)));
+        if (count($puroks) === 1 && in_array($puroks[0], disaster_vulnerable_puroks($connection), true)) {
+            $purok = $puroks[0];
+            $place = residents_purok_label($purok);
+        }
+    }
     $match = $resolved['incident_id'] !== null ? 'incident_id = :match' : 'incident_id IS NULL AND purpose = :match';
     $for = $resolved['incident_id'] !== null ? 'for this incident' : 'for the same purpose';
     $left_out = 0;
@@ -888,11 +1115,12 @@ function assistance_create_group(PDO $connection, array $input, string $group): 
         $before = count($recipients);
         $recipients = array_values(array_filter($recipients, static fn (array $h): bool => !in_array((int) $h['id'], $claimed, true)));
         $left_out = $before - count($recipients);
-        if ($recipients === []) $errors['beneficiary'] = 'Every household in ' . $place . ' already has assistance ' . $for . '. A household can claim only once.';
+        if ($recipients === []) $errors['beneficiary'] = ($picked ? 'Every selected household' : 'Every household in ' . $place) . ' already has assistance ' . $for . '. A household can claim only once.';
     }
     $count = count($recipients);
     // All residents includes children: shown and confirmed before the payout list is made.
-    $minors = $group === 'all' ? count(array_filter($recipients, static fn (array $r): bool => ($age = residents_age($r['birth_date'])) !== null && $age < 18)) : 0;
+    // (Residents ticked one by one were chosen on purpose, children included: no confirmation.)
+    $minors = $group === 'all' && !$chosen ? count(array_filter($recipients, static fn (array $r): bool => ($age = residents_age($r['birth_date'])) !== null && $age < 18)) : 0;
     if ($minors > 0 && !$values['confirm_minors']) $errors['confirm_minors'] = $minors . ' of the ' . $count . ' residents in ' . $place . ' are below 18 years old (children). Tick the box to include them, or choose All households or a priority group instead.';
     $total_cash = $resolved['cash'] !== null ? number_format(assistance_cents($resolved['cash']) * $count / 100, 2, '.', '') : null;
     if ($count > 0 && $resolved['finance_id'] !== null && !isset($errors['finance_transaction_id']) && ($error = assistance_finance_error($connection, $resolved['finance_id'], (string) $total_cash, null)) !== null) $errors['finance_transaction_id'] = 'The total for ' . $count . ' ' . $label . ' is ' . assistance_peso($total_cash) . '. ' . $error;
@@ -912,8 +1140,9 @@ function assistance_create_group(PDO $connection, array $input, string $group): 
         }
     }
     if ($errors !== []) return ['errors' => $errors, 'values' => $values];
+    if ($chosen) $values['group_pick'] = 'selected';   // the payout lists only the households or residents ticked
 
-    return assistance_transaction($connection, static function () use ($connection, $values, $resolved, $recipients, $label, $count, $total_cash, $place, $group, $purok, $households, $left_out): array {
+    return assistance_transaction($connection, static function () use ($connection, $values, $resolved, $recipients, $label, $count, $total_cash, $place, $group, $purok, $households, $left_out, $picked): array {
         if ($resolved['finance_id'] !== null && ($error = assistance_finance_error($connection, $resolved['finance_id'], (string) $total_cash, null, true)) !== null) throw new DomainException('finance_transaction_id|' . $error);
         $payout = assistance_payouts_ready($connection) ? assistance_insert_payout($connection, $values, $resolved, $group, $purok, $count) : null;
         $references = [];
@@ -928,7 +1157,7 @@ function assistance_create_group(PDO $connection, array $input, string $group): 
             $references[] = $record['reference'];
         }
         $each = $values['assistance_form'] === 'cash' ? assistance_peso($resolved['cash']) . ' each (' . assistance_peso($total_cash) . ' total)' : 'the same items each';
-        $message = ($payout !== null ? $payout['payout_no'] . ': s' : 'S') . 'cheduled for all ' . $count . ' ' . $label . ' in ' . $place . ': ' . $each . '. References ' . $references[0] . ($count > 1 ? ' to ' . end($references) : '') . '.'
+        $message = ($payout !== null ? $payout['payout_no'] . ': s' : 'S') . 'cheduled for ' . ($picked ? $count . ' selected ' : 'all ' . $count . ' ') . $label . ' in ' . $place . ': ' . $each . '. References ' . $references[0] . ($count > 1 ? ' to ' . end($references) : '') . '.'
             . ($left_out > 0 ? ' ' . $left_out . ' household' . ($left_out === 1 ? '' : 's') . ' that already had it ' . ($resolved['incident_id'] !== null ? 'for this incident' : 'for this purpose') . ' were left out.' : '')
             . ' Mark each one as Given on the Claim List when they claim it' . ($values['assistance_form'] === 'in_kind' ? '; the items are deducted from stock then.' : '.');
         return ['redirect' => $payout !== null ? 'assistance_payout.php?id=' . $payout['id'] : 'assistance_claims.php?q=' . rawurlencode(mb_substr($values['purpose'], 0, 100)), 'message' => $message];
@@ -951,10 +1180,10 @@ function assistance_insert_payout(PDO $connection, array $values, array $resolve
 {
     $number = assistance_next_payout_no($connection);
     $sector = assistance_sector_id($group);
-    $connection->prepare('INSERT INTO assistance_payouts (payout_no, ref_year, ref_seq, title, recipient_group, sector_id, purok, incident_id, assistance_type, assistance_form, cash_amount, source, scheduled_on, created_by) VALUES (:no, :year, :seq, :title, :grp, :sector, :purok, :incident, :category, :form, :cash, :source, :date, :user)')
-        ->execute(['no' => $number['payout_no'], 'year' => $number['ref_year'], 'seq' => $number['ref_seq'], 'title' => $values['purpose'], 'grp' => $sector !== null ? 'sector' : $group, 'sector' => $sector, 'purok' => $purok === 'all' ? null : $purok, 'incident' => $resolved['incident_id'], 'category' => $values['assistance_type'], 'form' => $values['assistance_form'], 'cash' => $values['assistance_form'] === 'cash' ? $resolved['cash'] : null, 'source' => $values['source'], 'date' => $values['given_on'], 'user' => current_user()['id']]);
+    $connection->prepare('INSERT INTO assistance_payouts (payout_no, ref_year, ref_seq, title, recipient_group, sector_id, recipient_mode, purok, incident_id, assistance_type, assistance_form, cash_amount, source, scheduled_on, created_by) VALUES (:no, :year, :seq, :title, :grp, :sector, :mode, :purok, :incident, :category, :form, :cash, :source, :date, :user)')
+        ->execute(['no' => $number['payout_no'], 'year' => $number['ref_year'], 'seq' => $number['ref_seq'], 'title' => $values['purpose'], 'grp' => $sector !== null ? 'sector' : $group, 'sector' => $sector, 'mode' => $values['group_pick'], 'purok' => $purok === 'all' ? null : $purok, 'incident' => $resolved['incident_id'], 'category' => $values['assistance_type'], 'form' => $values['assistance_form'], 'cash' => $values['assistance_form'] === 'cash' ? $resolved['cash'] : null, 'source' => $values['source'], 'date' => $values['given_on'], 'user' => current_user()['id']]);
     $id = (int) $connection->lastInsertId();
-    residents_audit($connection, 'assistance_payout', $id, 'assistance_payout_created', ['payout' => $number['payout_no'], 'title' => $values['purpose'], 'group' => assistance_payout_groups()[$group] ?? $group, 'purok' => $purok === 'all' ? 'All Puroks' : residents_purok_label($purok), 'recipients' => $count]);
+    residents_audit($connection, 'assistance_payout', $id, 'assistance_payout_created', ['payout' => $number['payout_no'], 'title' => $values['purpose'], 'group' => (assistance_payout_groups()[$group] ?? $group) . ($values['group_pick'] === 'selected' ? ' (selected names)' : ''), 'purok' => $purok === 'all' ? 'All Puroks' : residents_purok_label($purok), 'recipients' => $count]);
     return ['id' => $id, 'payout_no' => $number['payout_no']];
 }
 
@@ -1282,7 +1511,7 @@ function assistance_list_state(array $input): array
     if (!array_key_exists($state['form'], assistance_forms())) $state['form'] = '';
     if (!array_key_exists($state['group'], assistance_priority_groups() + ['general' => ''])) $state['group'] = '';
     if (!array_key_exists($state['category'], assistance_visible_categories())) $state['category'] = '';
-    if (!array_key_exists($state['source'], assistance_sources())) $state['source'] = '';
+    if (!array_key_exists($state['source'], assistance_source_filter_options())) $state['source'] = '';
     if ($state['incident'] !== 'none' && !ctype_digit($state['incident'])) $state['incident'] = '';
     if (!array_key_exists($state['status'], assistance_statuses())) $state['status'] = '';
     if ($state['from'] !== '' && $state['to'] !== '' && $state['from'] > $state['to']) [$state['from'], $state['to']] = [$state['to'], $state['from']];
@@ -1303,8 +1532,8 @@ function assistance_list_where(array $state, ?string $status = null): array
     if ($state['form'] !== '') { $where[] = 'COALESCE(a.assistance_form, IF(a.cash_amount IS NULL, \'in_kind\', \'cash\')) = :form'; $params['form'] = $state['form']; }
     if ($state['group'] === 'general') $where[] = "a.priority_groups = ''";
     elseif ($state['group'] !== '') { $where[] = 'FIND_IN_SET(:grp, a.priority_groups) > 0'; $params['grp'] = $state['group']; }
-    if ($state['category'] !== '') { $where[] = 'a.assistance_type = :category'; $params['category'] = $state['category']; }
-    if ($state['source'] !== '') { $where[] = 'a.source = :source'; $params['source'] = $state['source']; }
+    if ($state['category'] !== '') { [$category_sql, $category_params] = assistance_category_filter('a.assistance_type', $state['category'], 'category'); $where[] = $category_sql; $params += $category_params; }
+    if ($state['source'] !== '') { [$source_sql, $source_params] = assistance_source_filter('a.source', $state['source'], 'source'); $where[] = $source_sql; $params += $source_params; }
     if ($state['incident'] === 'none') $where[] = 'a.incident_id IS NULL';
     elseif ($state['incident'] !== '') { $where[] = 'a.incident_id = :incident'; $params['incident'] = (int) $state['incident']; }
     if ($state['from'] !== '') { $where[] = 'a.given_on >= :from'; $params['from'] = $state['from']; }

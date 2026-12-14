@@ -2,6 +2,8 @@
 --   * Senior Citizen (60 years and above, from the birth date) becomes a priority group next to PWD and Solo Parent.
 --   * The sectors added in Residents (4P's and others, table resident_sectors) can also receive a payout:
 --     recipient_group = 'sector' with sector_id (the members come from resident_sector_members).
+--   * recipient_mode: 'everyone' = everyone in the group received a record; 'selected' = only the names ticked on the
+--     form (for example educational assistance for the approved students only).
 --   * A payout (PAY-2026-0001) groups the Scheduled records made at once for All residents, All households, PWD,
 --     Solo Parent or Senior Citizens. It shows how many claimed it and can be closed: the records not claimed are
 --     voided with the reason (kept on record, never deleted).
@@ -22,6 +24,7 @@ CREATE TABLE IF NOT EXISTS assistance_payouts (
     title VARCHAR(255) NOT NULL COMMENT 'Purpose of the payout (the same text as on its records)',
     recipient_group ENUM('all', 'households', 'pwd', 'solo_parent', 'senior', 'sector') NOT NULL,
     sector_id INT UNSIGNED NULL DEFAULT NULL COMMENT 'resident_sectors.id when recipient_group = sector (4P''s and other added sectors)',
+    recipient_mode ENUM('everyone', 'selected') NOT NULL DEFAULT 'everyone' COMMENT 'everyone in the group, or only the names selected',
     purok VARCHAR(50) NULL DEFAULT NULL COMMENT 'NULL = all Puroks',
     incident_id BIGINT UNSIGNED NULL DEFAULT NULL,
     assistance_type VARCHAR(30) NOT NULL,

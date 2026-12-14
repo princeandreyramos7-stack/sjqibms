@@ -222,51 +222,77 @@ function disaster_center_lock(PDO $connection, int $id): ?array
     return $statement->fetch() ?: null;
 }
 
-// Check-in: validates and saves inside one transaction with the center row locked (so two check-ins at the same moment
-// cannot overfill it). Returns ['errors' => [...], 'values' => [...]] or ['id' => …, 'message' => …].
-function disaster_checkin(PDO $connection, array $input): array
+// The check-in form as sent (also used to show it again when the session expired, without saving anything).
+function disaster_checkin_values(array $input): array
 {
-    $values = [
-        'incident_id' => trim((string) ($input['incident_id'] ?? '')),
-        'center_id' => trim((string) ($input['center_id'] ?? '')),
-        'resident_id' => trim((string) ($input['resident_id'] ?? '')),
-        'family_members' => trim((string) ($input['family_members'] ?? '')),
-        'member_ids' => array_values(array_unique(array_filter(array_map(static fn ($id): int => is_scalar($id) ? (int) $id : 0, is_array($input['member_ids'] ?? null) ? $input['member_ids'] : []), static fn (int $id): bool => $id > 0))),
-        'arrived_at' => trim((string) ($input['arrived_at'] ?? '')),
-        'remarks' => residents_collapse($input['remarks'] ?? ''),
-    ];
+    $text = static fn (string $key): string => is_string($input[$key] ?? null) ? trim($input[$key]) : '';
+    $ids = static fn ($list): array => array_values(array_unique(array_filter(array_map(static fn ($id): int => is_scalar($id) ? (int) $id : 0, is_array($list) ? $list : []), static fn (int $id): bool => $id > 0)));
+    $member_input = is_array($input['member_ids'] ?? null) ? $input['member_ids'] : [];
+    $count_input = is_array($input['family_members'] ?? null) ? $input['family_members'] : [];
+    $remarks_input = is_array($input['family_remarks'] ?? null) ? $input['family_remarks'] : [];
+    $values = ['incident_id' => $text('incident_id'), 'center_id' => $text('center_id'), 'arrived_at' => $text('arrived_at'), 'families' => []];
+    foreach ($ids($input['families'] ?? []) as $resident_id) {
+        $values['families'][] = [
+            'resident_id' => $resident_id,
+            'member_ids' => $ids($member_input[$resident_id] ?? []),
+            'family_members' => is_scalar($count_input[$resident_id] ?? null) ? trim((string) $count_input[$resident_id]) : '',
+            'remarks' => residents_collapse(is_string($remarks_input[$resident_id] ?? null) ? $remarks_input[$resident_id] : ''),
+        ];
+    }
+    return $values;
+}
+
+// Check-in of one or more families at once (one incident, center and arrival time). Each family comes from the resident
+// chosen (their household, or the resident alone) with the members who came and its own remarks. Saved together inside
+// one transaction with the center row locked (so two check-ins at the same moment cannot overfill it): if one family
+// cannot be checked in, nothing is saved and that family is named. Input: families[] = resident ids, member_ids[<id>][],
+// family_members[<id>] (only before migration 20261206_drr_evacuee_members), family_remarks[<id>].
+// Returns ['errors', 'values', 'family_errors' => [resident id => message]] or ['ids' => [...], 'message' => ...].
+function disaster_checkin_families(PDO $connection, array $input): array
+{
+    $values = disaster_checkin_values($input);
     $track_members = disaster_members_ready($connection);
     $errors = [];
+    $family_errors = [];
     $incident_id = filter_var($values['incident_id'], FILTER_VALIDATE_INT);
     $open_ids = array_map(static fn (array $i): int => (int) $i['id'], disaster_open_incidents($connection));
     if (!$incident_id || !in_array($incident_id, $open_ids, true)) $errors['incident_id'] = 'Select an ongoing incident.';
-    $resident_id = filter_var($values['resident_id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-    $family = $resident_id ? disaster_family_for_resident($connection, $resident_id) : null;
-    if ($family === null) $errors['resident_id'] = 'Select a resident from the resident records.';
-    elseif ($family['resident']['status'] !== 'active') $errors['resident_id'] = 'Only active residents can be checked in.';
-    $member_ids = [];
-    if ($track_members) {
-        // The members ticked on the form, kept only if they are active members of this family; the count follows them.
-        if ($family !== null) {
-            $family_ids = array_map(static fn (array $row): int => (int) $row['id'], disaster_family_member_rows($connection, $family));
-            $member_ids = array_values(array_intersect($family_ids, $values['member_ids']));
-        }
-        $members = count($member_ids);
-        $values['family_members'] = (string) $members;
-        if ($family !== null && $members === 0) $errors['family_members'] = 'Tick at least one family member who came to the center.';
-        elseif ($members > 50) $errors['family_members'] = 'A check-in can have up to 50 persons.';
-    } else {
-        $members = filter_var($values['family_members'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 50]]);
-        if ($members === false) $errors['family_members'] = 'Enter the number of family members checked in (1 to 50).';
-    }
+    $center_id = filter_var($values['center_id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+    if (!$center_id) $errors['center_id'] = 'Select an evacuation center.';
     $arrived = disaster_valid_datetime($values['arrived_at']);
     if ($arrived === null) $errors['arrived_at'] = 'Enter the arrival date and time.';
     elseif ($arrived > date('Y-m-d H:i:s', time() + 300)) $errors['arrived_at'] = 'The arrival time cannot be in the future.';
     elseif ($arrived < date('Y-m-d H:i:s', strtotime('-1 year'))) $errors['arrived_at'] = 'Enter an arrival time within the past year.';
-    if (mb_strlen($values['remarks']) > 500) $errors['remarks'] = 'Keep the remarks to 500 characters.';
-    $center_id = filter_var($values['center_id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-    if (!$center_id) $errors['center_id'] = 'Select an evacuation center.';
-    if ($errors !== []) return ['errors' => $errors, 'values' => $values];
+
+    $families = [];
+    $seen = [];
+    foreach ($values['families'] as $index => $entry) {
+        $resident_id = $entry['resident_id'];
+        $family = disaster_family_for_resident($connection, $resident_id);
+        if ($family === null) { $family_errors[$resident_id] = 'This resident is no longer in the resident records. Remove this family.'; continue; }
+        if ($family['resident']['status'] !== 'active') { $family_errors[$resident_id] = 'Only active residents can be checked in. Remove this family.'; continue; }
+        if (isset($seen[$family['key']])) { $family_errors[$resident_id] = 'This family is already in the list. Remove it.'; continue; }
+        $seen[$family['key']] = true;
+        $member_ids = [];
+        if ($track_members) {
+            // The members ticked, kept only if they are active members of this family; the count follows them.
+            $family_ids = array_map(static fn (array $row): int => (int) $row['id'], disaster_family_member_rows($connection, $family));
+            $member_ids = array_values(array_intersect($family_ids, $entry['member_ids']));
+            $values['families'][$index]['member_ids'] = $member_ids;
+            $members = count($member_ids);
+            if ($members === 0) { $family_errors[$resident_id] = 'Tick at least one family member who came to the center.'; continue; }
+            if ($members > 50) { $family_errors[$resident_id] = 'A check-in can have up to 50 persons.'; continue; }
+        } else {
+            $members = filter_var($entry['family_members'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 50]]);
+            if ($members === false) { $family_errors[$resident_id] = 'Enter the number of family members checked in (1 to 50).'; continue; }
+        }
+        if (mb_strlen($entry['remarks']) > 500) { $family_errors[$resident_id] = 'Keep the remarks to 500 characters.'; continue; }
+        $families[] = ['family' => $family, 'resident_id' => $resident_id, 'member_ids' => $member_ids, 'members' => $members, 'remarks' => $entry['remarks']];
+    }
+    if ($values['families'] === []) $errors['families'] = 'Add at least one family.';
+    elseif (count($values['families']) > 50) $errors['families'] = 'Check in up to 50 families at a time.';
+    elseif ($family_errors !== []) $errors['families'] = count($family_errors) === 1 ? 'Check the family marked below.' : 'Check the families marked below.';
+    if ($errors !== []) return ['errors' => $errors, 'values' => $values, 'family_errors' => $family_errors];
 
     $connection->beginTransaction();
     try {
@@ -276,28 +302,36 @@ function disaster_checkin(PDO $connection, array $input): array
         $current = disaster_center_persons($connection, $center_id);
         $space = (int) $center['capacity'] - $current;
         if ($center['status'] === 'full' || $space <= 0) throw new DomainException('center_id|' . $center['name'] . ' is Full (' . $current . ' of ' . $center['capacity'] . ' persons). Choose another center.');
-        if ($members > $space) throw new DomainException('family_members|' . $center['name'] . ' has space for only ' . $space . ' more person' . ($space === 1 ? '' : 's') . '. Check in the rest at another center.');
-        $existing = disaster_open_checkin($connection, $family['key'], true);
-        if ($existing !== null) throw new DomainException('resident_id|This family is already checked in at ' . $existing['center_name'] . ' since ' . disaster_format_datetime($existing['arrived_at']) . '. Check them out there first.');
-        $user = current_user()['id'];
-        $connection->prepare('INSERT INTO drr_evacuations (incident_id, center_id, household_id, resident_id, family_members, arrived_at, remarks, created_by, updated_by) VALUES (:incident, :center, :household, :resident, :members, :arrived, :remarks, :user, :updater)')
-            ->execute(['incident' => $incident_id, 'center' => $center_id, 'household' => $family['household_id'], 'resident' => $family['resident_id'], 'members' => $members, 'arrived' => $arrived, 'remarks' => $values['remarks'] === '' ? null : $values['remarks'], 'user' => $user, 'updater' => $user]);
-        $id = (int) $connection->lastInsertId();
-        if ($track_members) {
-            $insert = $connection->prepare('INSERT INTO drr_evacuee_members (evacuation_id, resident_id) VALUES (:evacuation, :resident)');
-            foreach ($member_ids as $member_id) $insert->execute(['evacuation' => $id, 'resident' => $member_id]);
+        $total = array_sum(array_column($families, 'members'));
+        if ($total > $space) throw new DomainException('families|' . $center['name'] . ' has space for only ' . $space . ' more person' . ($space === 1 ? '' : 's') . ', but the listed families have ' . $total . '. Remove a family or untick members, and check in the rest at another center.');
+        foreach ($families as $entry) {
+            $existing = disaster_open_checkin($connection, $entry['family']['key'], true);
+            if ($existing !== null) $family_errors[$entry['resident_id']] = 'Already checked in at ' . $existing['center_name'] . ' since ' . disaster_format_datetime($existing['arrived_at']) . '. Check them out there first, or remove this family.';
         }
-        residents_audit($connection, 'disaster_evacuation', $id, 'disaster_evacuee_checked_in', ['name' => $family['label'], 'center' => $center['name'], 'persons' => $members]);
+        if ($family_errors !== []) throw new DomainException('families|' . (count($family_errors) === 1 ? 'Check the family marked below.' : 'Check the families marked below.'));
+        $user = current_user()['id'];
+        $insert = $connection->prepare('INSERT INTO drr_evacuations (incident_id, center_id, household_id, resident_id, family_members, arrived_at, remarks, created_by, updated_by) VALUES (:incident, :center, :household, :resident, :members, :arrived, :remarks, :user, :updater)');
+        $insert_member = $track_members ? $connection->prepare('INSERT INTO drr_evacuee_members (evacuation_id, resident_id) VALUES (:evacuation, :resident)') : null;
+        $saved = [];
+        foreach ($families as $entry) {
+            $family = $entry['family'];
+            $insert->execute(['incident' => $incident_id, 'center' => $center_id, 'household' => $family['household_id'], 'resident' => $family['resident_id'], 'members' => $entry['members'], 'arrived' => $arrived, 'remarks' => $entry['remarks'] === '' ? null : $entry['remarks'], 'user' => $user, 'updater' => $user]);
+            $id = (int) $connection->lastInsertId();
+            if ($insert_member !== null) foreach ($entry['member_ids'] as $member_id) $insert_member->execute(['evacuation' => $id, 'resident' => $member_id]);
+            residents_audit($connection, 'disaster_evacuation', $id, 'disaster_evacuee_checked_in', ['name' => $family['label'], 'center' => $center['name'], 'persons' => $entry['members']]);
+            $saved[] = $id;
+        }
         $new_status = disaster_apply_capacity_rule($connection, $center);
         $connection->commit();
-        return ['id' => $id, 'message' => $family['label'] . ' (' . $members . ' person' . ($members === 1 ? '' : 's') . ') checked in at ' . $center['name'] . '.' . ($new_status === 'full' ? ' The center is now Full.' : '')];
+        $who = count($families) === 1 ? $families[0]['family']['label'] . ' (' . $total . ' person' . ($total === 1 ? '' : 's') . ')' : count($families) . ' families (' . $total . ' persons)';
+        return ['ids' => $saved, 'message' => $who . ' checked in at ' . $center['name'] . '.' . ($new_status === 'full' ? ' The center is now Full.' : '')];
     } catch (DomainException $exception) {
         $connection->rollBack();
         [$field, $message] = explode('|', $exception->getMessage(), 2);
-        return ['errors' => [$field => $message], 'values' => $values];
+        return ['errors' => [$field => $message], 'values' => $values, 'family_errors' => $family_errors];
     } catch (PDOException $exception) {
         if ($connection->inTransaction()) $connection->rollBack();
-        if (($exception->errorInfo[1] ?? 0) === 1062) return ['errors' => ['resident_id' => 'This family was checked in by another user at the same moment.'], 'values' => $values];
+        if (($exception->errorInfo[1] ?? 0) === 1062) return ['errors' => ['families' => 'One of these families was checked in by another user at the same moment. Review the list and submit again.'], 'values' => $values, 'family_errors' => $family_errors];
         throw $exception;
     }
 }

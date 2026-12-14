@@ -54,11 +54,11 @@ $select = static fn (string $name, string $label, string $placeholder, array $op
             <h1 class="rg-title" id="rg-title-1" tabindex="-1">Personal information</h1>
             <p class="rg-sub">Enter your full legal name and basic details.</p>
             <h2 class="rg-section">Name</h2>
-            <?= $input('first_name', 'First name', 'e.g. Juan', ['maxlength' => 80, 'autocomplete' => 'given-name']) ?>
-            <?= $input('middle_name', 'Middle name', 'e.g. Santos', ['maxlength' => 80, 'autocomplete' => 'additional-name']) ?>
+            <?= $input('first_name', 'First name', 'e.g. Juan', ['maxlength' => 80, 'data-input-filter' => 'name', 'autocomplete' => 'given-name']) ?>
+            <?= $input('middle_name', 'Middle name', 'e.g. Santos', ['maxlength' => 80, 'data-input-filter' => 'name', 'autocomplete' => 'additional-name']) ?>
             <div class="rg-row rg-row-name">
-                <?= $input('last_name', 'Last name', 'e.g. Dela Cruz', ['maxlength' => 80, 'autocomplete' => 'family-name']) ?>
-                <?= $input('suffix', 'Suffix <span class="rg-optional">(optional)</span>', 'e.g. Jr.', ['maxlength' => 20, 'autocomplete' => 'honorific-suffix']) ?>
+                <?= $input('last_name', 'Last name', 'e.g. Dela Cruz', ['maxlength' => 80, 'data-input-filter' => 'name', 'autocomplete' => 'family-name']) ?>
+                <?= $input('suffix', 'Suffix <span class="rg-optional">(optional)</span>', 'e.g. Jr.', ['maxlength' => 20, 'data-input-filter' => 'name', 'autocomplete' => 'honorific-suffix']) ?>
             </div>
             <h2 class="rg-section">Birth and status</h2>
             <div class="rg-row">

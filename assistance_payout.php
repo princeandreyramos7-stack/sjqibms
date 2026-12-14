@@ -79,7 +79,7 @@ require __DIR__ . '/layout/header.php';
                 <div><dt>Payout No.</dt><dd><?= e($payout['payout_no']) ?></dd></div>
                 <div><dt>Recipients</dt><dd><?= e(assistance_payout_group_label($payout)) ?> · <?= e($payout['purok'] !== null ? residents_purok_label((string) $payout['purok']) : 'All Puroks') ?></dd></div>
                 <div><dt>Category</dt><dd><?= e(assistance_category_label($payout['assistance_type'])) ?></dd></div>
-                <div><dt>Each receives</dt><dd><?= $payout['assistance_form'] === 'cash' ? e(assistance_peso($payout['cash_amount'])) . ' cash' : 'In-kind items (see each record)' ?></dd></div>
+                <div><dt>Each receives</dt><dd><?= $payout['assistance_form'] === 'cash' ? e(assistance_peso($payout['cash_amount'])) . ' cash' : 'Inventory items (see each record)' ?></dd></div>
                 <div><dt>Source</dt><dd><?= e(assistance_sources()[$payout['source']] ?? $payout['source']) ?></dd></div>
                 <div><dt>Related incident</dt><dd><?= $payout['incident_id'] !== null ? e($payout['incident_reference'] . ' — ' . $payout['incident_title']) : $muted('None (not disaster relief)') ?></dd></div>
                 <div><dt>Scheduled date</dt><dd><?= e(disaster_format_date($payout['scheduled_on'])) ?></dd></div>

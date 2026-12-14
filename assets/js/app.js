@@ -1,3 +1,42 @@
+// Names and contact numbers: a field marked data-input-filter="name" keeps only letters (any language, with ñ and
+// accents), spaces and . , ' -; data-input-filter="phone" keeps only digits. Anything else is dropped as it is typed or
+// pasted, with a short note under the field. The server checks the same rules again when the form is saved.
+(() => {
+    const filters = {
+        name: { pattern: /[^\p{L}\p{M}\s.,'\-]/gu, note: 'Letters only: numbers and symbols are not allowed in a name.' },
+        phone: { pattern: /\D/g, note: 'Numbers only: letters and symbols are not allowed in a contact number.' },
+    };
+    const notes = new WeakMap();
+    const showNote = (field, text) => {
+        let note = notes.get(field);
+        if (!note || !note.isConnected) {
+            note = document.createElement('div');
+            note.className = 'input-filter-note';
+            note.setAttribute('role', 'status');
+            field.insertAdjacentElement('afterend', note);
+            notes.set(field, note);
+        }
+        note.textContent = text;
+        note.hidden = false;
+        window.clearTimeout(note.hideTimer);
+        note.hideTimer = window.setTimeout(() => { note.hidden = true; }, 2500);
+    };
+    document.addEventListener('input', (event) => {
+        const field = event.target;
+        if (!(field instanceof HTMLInputElement) || event.isComposing) return;
+        const filter = filters[field.dataset.inputFilter];
+        if (!filter) return;
+        const value = field.value;
+        const cleaned = value.replace(filter.pattern, '');
+        if (cleaned === value) return;
+        const caret = field.selectionStart ?? value.length;
+        const kept = value.slice(0, caret).replace(filter.pattern, '').length;
+        field.value = cleaned;
+        try { field.setSelectionRange(kept, kept); } catch (error) { /* this input type has no caret */ }
+        showNote(field, filter.note);
+    }, true);
+})();
+
 document.addEventListener('DOMContentLoaded', () => {
     const sidebar = document.querySelector('#sidebar');
     const mobileToggle = document.querySelector('[data-sidebar-toggle]');

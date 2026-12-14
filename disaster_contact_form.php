@@ -18,7 +18,10 @@ $errors = [];
 $form_error = null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $validated = disaster_contact_validate($_POST, $connection, $record);
+    // Designation and Trainings are no longer on the form: an edit keeps what was saved before.
+    $input = $_POST;
+    if ($record) foreach (['position', 'trainings'] as $kept) if (array_key_exists($kept, $record) && !array_key_exists($kept, $input)) $input[$kept] = (string) ($record[$kept] ?? '');
+    $validated = disaster_contact_validate($input, $connection, $record);
     $values = $validated['values'];
     $errors = $validated['errors'];
     if (!verify_csrf_token($_POST['csrf_token'] ?? null)) $form_error = 'Your session expired. Please review the form and submit again.';
@@ -52,7 +55,7 @@ require __DIR__ . '/layout/header.php';
 <main class="content">
 <section class="dashboard-panel resident-form-panel">
     <a class="announcement-back" href="disaster_contacts.php" data-form-confirm="custom" data-dialog-heading="Discard changes?" data-dialog-message="Are you sure you want to leave this form? Any unsaved changes will be lost." data-dialog-confirm="Discard Changes" data-dialog-danger="true"><span aria-hidden="true">&larr;</span> Back</a>
-    <div class="page-heading"><div><h1><?= e($page_title) ?></h1><p>A BDRRMC member with a committee role, or an emergency hotline.</p></div></div>
+    <div class="page-heading"><div><h1><?= e($page_title) ?></h1><p>A BDRRMC member or an emergency hotline.</p></div></div>
     <?php if ($form_error !== null): ?><div class="alert alert-danger" role="alert"><?= e($form_error) ?></div><?php elseif ($errors !== []): ?><div class="alert alert-danger" role="alert">Please correct the highlighted fields.</div><?php endif; ?>
     <form method="post" data-drr-contact-form>
         <?= csrf_field() ?>
@@ -61,36 +64,34 @@ require __DIR__ . '/layout/header.php';
             <legend>Contact</legend>
             <div class="resident-grid">
                 <div><label class="form-label" for="contact_type">Type <span class="resident-required" aria-hidden="true">*</span></label><select class="form-select<?= $field_class('contact_type') ?>" id="contact_type" name="contact_type" required data-drr-contact-type data-summary-label="Type"><option value="member" <?= $val('contact_type') === 'member' ? 'selected' : '' ?>>BDRRMC Member</option><option value="hotline" <?= $val('contact_type') === 'hotline' ? 'selected' : '' ?>>Emergency Hotline</option></select><?= $field_error('contact_type') ?></div>
-                <?php if ($v2): ?>
-                    <div class="resident-grid-full drr-member-picker" data-drr-member-only data-drr-member-picker>
+                <div<?= $v2 ? ' data-drr-member-picker' : '' ?>>
+                    <label class="form-label" for="name"><span data-drr-member-only>Member's name</span><span data-drr-hotline-only>Office / hotline name</span> <span class="resident-required" aria-hidden="true">*</span></label>
+                    <?php if ($v2): ?>
                         <input type="hidden" name="resident_id" value="<?= e($val('resident_id')) ?>" data-drr-pick-resident>
                         <input type="hidden" name="personnel_id" value="<?= e($val('personnel_id')) ?>" data-drr-pick-personnel>
-                        <div class="drr-search-box" data-drr-pick-search <?= $linked ? 'hidden' : '' ?>>
-                            <label class="form-label" for="drr-member-query">Find in Residents / Officials</label>
-                            <input class="form-control" type="search" id="drr-member-query" placeholder="Type at least 2 letters of the name" autocomplete="off" maxlength="100" data-drr-pick-query data-summary-skip aria-controls="drr-member-list" aria-expanded="false">
-                            <div class="case-lookup-results drr-dropdown" id="drr-member-list" role="listbox" aria-label="Matching residents and officials" data-drr-pick-results hidden></div>
-                            <p class="drr-hint drr-hint-below">Pick the member from the list. For a member who is not a resident, just type the name below.</p>
-                        </div>
-                        <div class="drr-selected<?= $linked ? '' : ' is-empty' ?>" data-drr-pick-selected <?= $linked ? '' : 'hidden' ?>>
-                            <div><strong data-drr-pick-name><?= $linked ? e($linked['name']) : '' ?></strong><span data-drr-pick-meta><?= e($linked_detail) ?></span></div>
-                            <button class="btn btn-sm btn-outline-secondary" type="button" data-drr-pick-clear>Unlink</button>
-                        </div>
+                    <?php endif; ?>
+                    <div class="drr-search-box">
+                        <input class="form-control<?= $field_class('name') ?>" id="name" name="name"<?= ($val('contact_type') ?: 'member') === 'member' ? ' data-input-filter="name"' : '' ?> maxlength="150" value="<?= e($val('name')) ?>" required <?= $linked ? 'readonly' : '' ?> autocomplete="off" data-drr-contact-name data-summary-label="Name"<?= $v2 ? ' aria-controls="drr-member-list" aria-expanded="false"' : '' ?>>
+                        <?php if ($v2): ?><div class="case-lookup-results drr-dropdown" id="drr-member-list" role="listbox" aria-label="Matching residents and officials" data-drr-pick-results hidden></div><?php endif; ?>
                     </div>
-                <?php endif; ?>
-                <div><label class="form-label" for="name"><span data-drr-member-only>Member's name</span><span data-drr-hotline-only>Office / hotline name</span> <span class="resident-required" aria-hidden="true">*</span></label><input class="form-control<?= $field_class('name') ?>" id="name" name="name" maxlength="150" value="<?= e($val('name')) ?>" required <?= $linked ? 'readonly' : '' ?> data-drr-contact-name data-summary-label="Name"><?= $field_error('name') ?></div>
+                    <?php if ($v2): ?>
+                        <p class="drr-hint drr-hint-below" data-drr-pick-hint <?= $linked || $val('contact_type') === 'hotline' ? 'hidden' : '' ?>>Type the name. If they are in Residents or Officials, pick them from the list.</p>
+                        <p class="drr-hint drr-hint-below drr-linked" data-drr-pick-selected <?= $linked && $val('contact_type') !== 'hotline' ? '' : 'hidden' ?>><span data-drr-pick-meta><?= e($linked_detail) ?></span> <button class="drr-link-btn" type="button" data-drr-pick-clear>Unlink</button></p>
+                    <?php endif; ?>
+                    <?= $field_error('name') ?>
+                </div>
                 <?php if ($v2): ?>
                     <div data-drr-member-only><label class="form-label" for="bdrrmc_position">Position <span class="resident-required" aria-hidden="true">*</span></label><select class="form-select<?= $field_class('bdrrmc_position') ?>" id="bdrrmc_position" name="bdrrmc_position" data-summary-label="Position"><option value="">Select position</option><?php foreach (disaster_bdrrmc_positions() as $value => $label): ?><option value="<?= e($value) ?>" <?= $val('bdrrmc_position') === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select><?= $field_error('bdrrmc_position') ?></div>
-                    <div data-drr-member-only><label class="form-label" for="thematic_area">Thematic area <span class="resident-required" aria-hidden="true">*</span></label><select class="form-select<?= $field_class('thematic_area') ?>" id="thematic_area" name="thematic_area" data-summary-label="Thematic area"><option value="">Select thematic area</option><?php foreach (disaster_thematic_areas() as $value => $label): ?><option value="<?= e($value) ?>" <?= $val('thematic_area') === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select><?= $field_error('thematic_area') ?></div>
                 <?php endif; ?>
                 <div data-drr-member-only><label class="form-label" for="member_role"><?= $v2 ? 'Role / team' : 'Role' ?> <span class="resident-required" aria-hidden="true">*</span></label><select class="form-select<?= $field_class('member_role') ?>" id="member_role" name="member_role" data-summary-label="Role"><option value="">Select role</option><?php foreach (disaster_member_roles() as $value => $label): ?><option value="<?= e($value) ?>" <?= $val('member_role') === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select><?= $field_error('member_role') ?></div>
-                <div data-drr-member-only><label class="form-label" for="position"><?= $v2 ? 'Designation' : 'Position' ?></label><input class="form-control<?= $field_class('position') ?>" id="position" name="position" maxlength="100" value="<?= e($val('position')) ?>" placeholder="<?= $v2 ? 'e.g. Kagawad, Chief Tanod' : 'e.g. Team Leader, Kagawad' ?>" data-summary-label="<?= $v2 ? 'Designation' : 'Position' ?>"><?= $field_error('position') ?></div>
-                <?php if ($v2): ?>
-                    <div class="resident-grid-full" data-drr-member-only><label class="form-label" for="trainings">Trainings completed</label><input class="form-control<?= $field_class('trainings') ?>" id="trainings" name="trainings" maxlength="255" value="<?= e($val('trainings')) ?>" placeholder="e.g. BLS, WASAR 2025" data-summary-label="Trainings"><?= $field_error('trainings') ?></div>
+                <?php if (!$v2): ?>
+                    <div data-drr-member-only><label class="form-label" for="position">Position</label><input class="form-control<?= $field_class('position') ?>" id="position" name="position" maxlength="100" value="<?= e($val('position')) ?>" placeholder="e.g. Team Leader, Kagawad" data-summary-label="Position"><?= $field_error('position') ?></div>
                 <?php endif; ?>
                 <div data-drr-hotline-only><label class="form-label" for="hotline_category">Category <span class="resident-required" aria-hidden="true">*</span></label><select class="form-select<?= $field_class('hotline_category') ?>" id="hotline_category" name="hotline_category" data-summary-label="Category"><option value="">Select category</option><?php foreach (disaster_hotline_categories() as $value => $label): ?><option value="<?= e($value) ?>" <?= $val('hotline_category') === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select><?= $field_error('hotline_category') ?></div>
-                <div><label class="form-label" for="contact_number">Contact number <span class="resident-required" aria-hidden="true">*</span></label><input class="form-control<?= $field_class('contact_number') ?>" type="tel" id="contact_number" name="contact_number" maxlength="11" inputmode="numeric" pattern="[0-9]{3,11}" title="Numbers only, 3 to 11 digits" data-digits-only value="<?= e($val('contact_number')) ?>" required placeholder="e.g. 09171234567 or 911" data-summary-label="Contact number"><?= $field_error('contact_number') ?></div>
-                <div><label class="form-label" for="alternate_number">Alternate number</label><input class="form-control<?= $field_class('alternate_number') ?>" type="tel" id="alternate_number" name="alternate_number" maxlength="11" inputmode="numeric" pattern="[0-9]{3,11}" title="Numbers only, 3 to 11 digits" data-digits-only value="<?= e($val('alternate_number')) ?>" data-summary-label="Alternate number"><?= $field_error('alternate_number') ?></div>
-                <div class="resident-grid-full"><label class="form-label" for="notes">Notes</label><input class="form-control<?= $field_class('notes') ?>" id="notes" name="notes" maxlength="255" value="<?= e($val('notes')) ?>" placeholder="e.g. Available 24/7, radio channel"><?= $field_error('notes') ?></div>
+                <div data-drr-hotline-only aria-hidden="true"></div>
+                <div><label class="form-label" for="contact_number">Contact number <span class="resident-required" aria-hidden="true">*</span></label><input class="form-control<?= $field_class('contact_number') ?>" type="tel" id="contact_number" name="contact_number" data-input-filter="phone" maxlength="11" inputmode="numeric" pattern="[0-9]{3,11}" title="Numbers only, 3 to 11 digits" data-digits-only value="<?= e($val('contact_number')) ?>" required placeholder="e.g. 09171234567 or 911" data-summary-label="Contact number"><?= $field_error('contact_number') ?></div>
+                <div><label class="form-label" for="alternate_number">Alternate number <span class="drr-muted">(optional)</span></label><input class="form-control<?= $field_class('alternate_number') ?>" type="tel" id="alternate_number" name="alternate_number" data-input-filter="phone" maxlength="11" inputmode="numeric" pattern="[0-9]{3,11}" title="Numbers only, 3 to 11 digits" data-digits-only value="<?= e($val('alternate_number')) ?>" data-summary-label="Alternate number"><?= $field_error('alternate_number') ?></div>
+                <div class="resident-grid-full"><label class="form-label" for="notes">Notes <span class="drr-muted">(optional)</span></label><input class="form-control<?= $field_class('notes') ?>" id="notes" name="notes" maxlength="255" value="<?= e($val('notes')) ?>" placeholder="e.g. Available 24/7, radio channel" data-summary-label="Notes"><?= $field_error('notes') ?></div>
             </div>
         </fieldset>
         <div class="form-actions">

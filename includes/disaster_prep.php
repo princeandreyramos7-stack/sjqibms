@@ -106,6 +106,7 @@ function disaster_title_case(string $value): string
 // null when it is not a PH mobile number.
 function disaster_ph_mobile(string $value): ?string
 {
+    if (preg_match('/[^\d\s+\-().]/', $value)) return null;   // letters or other symbols: not a phone number
     $digits = preg_replace('/\D/', '', $value) ?? '';
     if (strlen($digits) === 12 && str_starts_with($digits, '63')) $digits = '0' . substr($digits, 2);
     elseif (strlen($digits) === 10 && str_starts_with($digits, '9')) $digits = '0' . $digits;
@@ -196,6 +197,32 @@ function disaster_bdrrmc_positions(): array
 function disaster_thematic_areas(): array
 {
     return ['prevention_mitigation' => 'Prevention & Mitigation', 'preparedness' => 'Preparedness', 'response' => 'Response', 'recovery_rehabilitation' => 'Recovery & Rehabilitation'];
+}
+
+// The thematic area a member's team belongs to, so the form asks for the team only: Early Warning is Preparedness, the
+// response teams are Response, and "Other" is not set. A thematic area saved before (the old form asked for it) is kept.
+function disaster_role_thematic_area(?string $role): ?string
+{
+    return match ((string) $role) {
+        'early_warning' => 'preparedness',
+        'rescue', 'relief', 'medical', 'communication', 'security', 'evacuation' => 'response',
+        default => null,
+    };
+}
+
+// The member's thematic area: the saved one, else the one of their team.
+function disaster_member_area(array $member): ?string
+{
+    $saved = (string) ($member['thematic_area'] ?? '');
+    return $saved !== '' ? $saved : disaster_role_thematic_area($member['member_role'] ?? null);
+}
+
+// The same rule in SQL, for the thematic area filter of the list (built from fixed keys only, no input).
+function disaster_member_area_sql(): string
+{
+    $cases = [];
+    foreach (['early_warning', 'rescue', 'relief', 'medical', 'communication', 'security', 'evacuation'] as $role) $cases[] = "WHEN '$role' THEN '" . disaster_role_thematic_area($role) . "'";
+    return "COALESCE(thematic_area, CASE member_role " . implode(' ', $cases) . ' ELSE NULL END)';
 }
 
 // ORDER BY expressions that follow the label lists above (unknown / NULL values last).
@@ -373,7 +400,9 @@ function disaster_center_validate(PDO $connection, array $input, ?array $existin
     $capacity = filter_var($values['capacity'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 10000]]);
     if ($capacity === false) $errors['capacity'] = 'Enter the capacity in persons (1 to 10,000).';
     else $values['capacity'] = $capacity;
-    if ($error = disaster_person_name_error($values['contact_person'], false, 'contact person\'s name')) $errors['contact_person'] = $error;
+    // A contact person saved before the letters-only rule (e.g. "Teresita M. Ramos (School Principal)") stays valid while unchanged.
+    $saved_person = residents_collapse((string) ($existing['contact_person'] ?? ''));
+    if (($saved_person === '' || $values['contact_person'] !== $saved_person) && $error = disaster_person_name_error($values['contact_person'], false, 'contact person\'s name')) $errors['contact_person'] = $error;
     if ($values['contact_number'] !== '') {
         $mobile = disaster_ph_mobile($values['contact_number']);
         if ($mobile === null) $errors['contact_number'] = 'Enter a PH mobile number: 11 digits starting with 09 (for example 0917 123 4567).';
@@ -425,6 +454,161 @@ function disaster_hazard_validate(PDO $connection, array $input, ?array $existin
     return ['values' => $values, 'errors' => $errors];
 }
 
+// The DRR area of a Purok in the Purok list of Residents (code '5' = Purok 5), or null when it has none yet.
+function disaster_purok_area(PDO $connection, string $code): ?array
+{
+    $statement = $connection->prepare("SELECT id, name, area_type, purok, is_active FROM drr_areas WHERE area_type = 'purok' AND purok = :code ORDER BY is_active DESC, id LIMIT 1");
+    $statement->execute(['code' => $code]);
+    return $statement->fetch() ?: null;
+}
+
+// Creates the DRR area of a Purok from the Residents list (or returns the existing one). Called inside the caller's
+// transaction when there is one. Returns the area id.
+function disaster_purok_area_create(PDO $connection, string $code, string $name): int
+{
+    $area = disaster_purok_area($connection, $code) ?? disaster_area_by_name($connection, $name);
+    if ($area !== null) return (int) $area['id'];
+    $connection->prepare("INSERT INTO drr_areas (name, area_type, purok, sort_order, created_by) VALUES (:name, 'purok', :purok, :sort, :user)")->execute(['name' => $name, 'purok' => $code, 'sort' => min(99, 10 + (int) $code), 'user' => current_user()['id']]);
+    $id = (int) $connection->lastInsertId();
+    residents_audit($connection, 'disaster_area', $id, 'disaster_area_created', ['name' => $name, 'type' => disaster_area_types()['purok'], 'from' => 'Purok list (Residents)']);
+    return $id;
+}
+
+// The Puroks on the hazard form: every Purok in the Purok list of Residents (Manage Puroks), so a Purok added there
+// appears here automatically. code => ['name', 'area' => its DRR area or null (created when a hazard is saved for it),
+// 'families' => households with at least one active member].
+function disaster_hazard_puroks(PDO $connection): array
+{
+    $families = [];
+    $statement = $connection->query("SELECT h.purok, COUNT(DISTINCT h.id) FROM households h INNER JOIN resident_households rh ON rh.household_id = h.id AND rh.is_primary = 1 AND rh.left_at IS NULL INNER JOIN residents r ON r.id = rh.resident_id AND r.status = 'active' GROUP BY h.purok");
+    foreach ($statement->fetchAll(PDO::FETCH_NUM) as [$purok, $count]) $families[(string) $purok] = (int) $count;
+    $puroks = [];
+    foreach (residents_purok_options() as $code => $name) $puroks[(string) $code] = ['name' => (string) $name, 'area' => disaster_purok_area($connection, (string) $code), 'families' => $families[(string) $code] ?? 0];
+    return $puroks;
+}
+
+// Add Hazard Area: one hazard for several areas at once, each with its own risk level, clicked per area on the form
+// (risk[area id] = low | medium | high; an area left without a level is not included). Puroks come from the Purok list
+// of Residents (purok_risk[code] = level for a Purok that has no DRR area yet; it is created when saved). Buildings
+// typed on the form (new_area[n] = name, new_risk[n] = level) are added to Areas when saved; Puroks cannot be typed.
+// One entry is saved per area; a level on All Puroks covers every Purok, so a Purok with that same level is left out.
+// Returns values (the shared fields), entries (one per area: area_id or null for a new one, name, risk_level, new, type)
+// and errors; per-area problems are in errors['areas'].
+function disaster_hazard_validate_many(PDO $connection, array $input): array
+{
+    // The shared fields (hazard, other, notes) use the one-area rules; the area and level are checked below per area.
+    $common = disaster_hazard_validate($connection, ['area_id' => '', 'risk_level' => 'low', 'families_at_risk' => ''] + $input);
+    $values = $common['values'];
+    $errors = array_diff_key($common['errors'], ['area_id' => true, 'risk_level' => true]);
+    $levels = disaster_risk_levels();
+    $risks = is_array($input['risk'] ?? null) ? $input['risk'] : [];
+    $new_names = is_array($input['new_area'] ?? null) ? $input['new_area'] : [];
+    $new_risks = is_array($input['new_risk'] ?? null) ? $input['new_risk'] : [];
+    $entries = [];
+    $problems = [];
+    foreach ($risks as $area_id => $level) {
+        $level = is_string($level) ? $level : '';
+        if ($level === '') continue;
+        $id = filter_var($area_id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $area = $id ? disaster_area($connection, (int) $id) : null;
+        if ($area === null || (int) $area['is_active'] !== 1) { $problems[] = 'An area is no longer available. Reload the page and choose again.'; continue; }
+        if (!isset($levels[$level])) { $problems[] = 'Choose Low, Medium or High for ' . $area['name'] . '.'; continue; }
+        $entries[(int) $area['id']] = ['area_id' => (int) $area['id'], 'name' => (string) $area['name'], 'risk_level' => $level, 'new' => null, 'type' => (string) $area['area_type']];
+    }
+    // Puroks of the Residents list that have no DRR area yet.
+    $purok_names = residents_purok_options();
+    $purok_risks = is_array($input['purok_risk'] ?? null) ? $input['purok_risk'] : [];
+    foreach ($purok_risks as $code => $level) {
+        $level = is_string($level) ? $level : '';
+        if ($level === '') continue;
+        $code = (string) $code;
+        if (!isset($purok_names[$code])) { $problems[] = 'A Purok is no longer in the Purok list. Reload the page and choose again.'; continue; }
+        if (!isset($levels[$level])) { $problems[] = 'Choose Low, Medium or High for ' . $purok_names[$code] . '.'; continue; }
+        $area = disaster_purok_area($connection, $code);
+        if ($area !== null) $entries[(int) $area['id']] = ['area_id' => (int) $area['id'], 'name' => (string) $area['name'], 'risk_level' => $level, 'new' => null, 'type' => 'purok'];
+        else $entries['purok:' . $code] = ['area_id' => null, 'name' => (string) $purok_names[$code], 'risk_level' => $level, 'new' => ['kind' => 'purok', 'purok' => $code], 'type' => 'purok'];
+    }
+    // Typed areas are Buildings; Puroks come only from the Purok list of Residents.
+    foreach ($new_names as $n => $raw) {
+        $name = residents_collapse(is_string($raw) ? $raw : '');
+        if ($name === '') continue;
+        $level = is_string($new_risks[$n] ?? null) ? $new_risks[$n] : '';
+        if (preg_match('/^(?:purok\s*)?\d{1,2}$/iu', $name)) { $problems[] = '"' . $name . '": Puroks come from the Purok list in Residents (Manage Puroks); a Purok added there appears in the list here.'; continue; }
+        if (!disaster_valid_area_name($name)) { $problems[] = '"' . mb_substr($name, 0, 40) . '": enter a building name of 2 to 120 characters (letters, numbers, spaces and & . , \' ( ) / -).'; continue; }
+        if (!isset($levels[$level])) { $problems[] = 'Choose Low, Medium or High for ' . $name . '.'; continue; }
+        $known = disaster_area_by_name($connection, $name);
+        if ($known !== null) {
+            // Typed although it is already in the list: the existing building is used.
+            if ($known['area_type'] !== 'place') { $problems[] = $known['name'] . ' is not a building: click its risk level in the list above.'; continue; }
+            if ((int) $known['is_active'] !== 1) { $problems[] = $known['name'] . ' is in Areas but inactive. Activate it on the Areas page first.'; continue; }
+            $entries[(int) $known['id']] = ['area_id' => (int) $known['id'], 'name' => (string) $known['name'], 'risk_level' => $level, 'new' => null, 'type' => 'place'];
+            continue;
+        }
+        $entries['new:' . mb_strtolower($name)] = ['area_id' => null, 'name' => $name, 'risk_level' => $level, 'new' => ['kind' => 'place', 'purok' => null], 'type' => 'place'];
+    }
+    // A level on All Puroks covers every Purok: a Purok with the same level is not saved again (only a Purok with a
+    // different level gets its own entry).
+    $all_levels = array_column(array_filter($entries, static fn (array $entry): bool => $entry['type'] === 'all_puroks'), 'risk_level');
+    if ($all_levels !== []) $entries = array_filter($entries, static fn (array $entry): bool => !($entry['type'] === 'purok' && in_array($entry['risk_level'], $all_levels, true)));
+    if ($problems !== []) $errors['areas'] = implode(' ', array_values(array_unique($problems)));
+    elseif ($entries === []) $errors['areas'] = 'Click the risk level of at least one area.';
+    // The same hazard is recorded once per area (archived entries do not count).
+    if (!isset($errors['hazard_type']) && !isset($errors['hazard_other']) && $entries !== []) {
+        $check = $connection->prepare('SELECT COUNT(*) FROM drr_hazard_areas WHERE area_id = :area AND hazard_type = :type AND COALESCE(hazard_other, \'\') = :other AND archived_at IS NULL');
+        $taken = [];
+        foreach ($entries as $entry) {
+            if ($entry['area_id'] === null) continue;
+            $check->execute(['area' => $entry['area_id'], 'type' => $values['hazard_type'], 'other' => (string) ($values['hazard_other'] ?? '')]);
+            if ((int) $check->fetchColumn() > 0) $taken[] = $entry['name'];
+        }
+        if ($taken !== []) $errors['areas'] = trim(($errors['areas'] ?? '') . ' ' . disaster_hazard_label($values) . ' is already recorded for ' . implode(', ', $taken) . '. Remove ' . (count($taken) === 1 ? 'it' : 'them') . ' here, or edit the existing ' . (count($taken) === 1 ? 'entry' : 'entries') . ' in the list.');
+    }
+    return ['values' => $values, 'entries' => array_values($entries), 'errors' => $errors];
+}
+
+// Saves one entry per area in one transaction (all or nothing), adding the typed areas to Areas first. Returns the count.
+function disaster_hazard_create_many(PDO $connection, array $values, array $entries): int
+{
+    $user = current_user()['id'];
+    $audit = disaster_prep_kinds()['hazard']['audit'];
+    $connection->beginTransaction();
+    try {
+        $insert = $connection->prepare('INSERT INTO drr_hazard_areas (area_id, hazard_type, hazard_other, risk_level, families_at_risk, notes, created_by, updated_by) VALUES (:area, :type, :other, :risk, NULL, :notes, :user, :updater)');
+        foreach ($entries as $entry) {
+            $area_id = $entry['area_id'];
+            if ($area_id === null && $entry['new']['kind'] === 'purok') $area_id = disaster_purok_area_create($connection, (string) $entry['new']['purok'], $entry['name']);
+            elseif ($area_id === null) {
+                // Added by someone else at the same moment: that building is used.
+                $found = disaster_area_by_name($connection, $entry['name']);
+                if ($found !== null) $area_id = (int) $found['id'];
+                else {
+                    $connection->prepare("INSERT INTO drr_areas (name, area_type, created_by) VALUES (:name, 'place', :user)")->execute(['name' => $entry['name'], 'user' => $user]);
+                    $area_id = (int) $connection->lastInsertId();
+                    residents_audit($connection, 'disaster_area', $area_id, 'disaster_area_created', ['name' => $entry['name'], 'type' => disaster_area_types()['place']]);
+                }
+            }
+            $insert->execute(['area' => $area_id, 'type' => $values['hazard_type'], 'other' => $values['hazard_other'], 'risk' => $entry['risk_level'], 'notes' => $values['notes'], 'user' => $user, 'updater' => $user]);
+            disaster_prep_audit($connection, 'hazard', (int) $connection->lastInsertId(), $audit . '_created', ['name' => $entry['name'] . ' — ' . disaster_hazard_label($values), 'risk_level' => disaster_risk_levels()[$entry['risk_level']]]);
+        }
+        $connection->commit();
+        return count($entries);
+    } catch (Throwable $exception) {
+        if ($connection->inTransaction()) $connection->rollBack();
+        throw $exception;
+    }
+}
+
+// Active hazards per type and area (hazard_type => [area id => risk level]) for the Add Hazard Area form, which marks an
+// area that already has the chosen hazard. "Other" hazards are told apart by their description, so they are left out.
+function disaster_hazard_recorded(PDO $connection, ?int $except_id = null): array
+{
+    $statement = $connection->prepare("SELECT area_id, hazard_type, risk_level FROM drr_hazard_areas WHERE archived_at IS NULL AND hazard_type <> 'other' AND id <> :id");
+    $statement->execute(['id' => $except_id ?? 0]);
+    $recorded = [];
+    foreach ($statement->fetchAll() as $row) $recorded[(string) $row['hazard_type']][(string) $row['area_id']] = (string) $row['risk_level'];
+    return $recorded;
+}
+
 // ── BDRRMC members and hotlines ────────────────────────────────────────────────
 
 function disaster_contact_fields(?PDO $connection = null): array
@@ -473,7 +657,7 @@ function disaster_contact_validate(array $input, ?PDO $connection = null, ?array
         'resident_id' => ctype_digit((string) ($input['resident_id'] ?? '')) ? (string) $input['resident_id'] : '',
         'personnel_id' => ctype_digit((string) ($input['personnel_id'] ?? '')) ? (string) $input['personnel_id'] : '',
         'bdrrmc_position' => (string) ($input['bdrrmc_position'] ?? ''),
-        'thematic_area' => (string) ($input['thematic_area'] ?? ''),
+        'thematic_area' => '',   // set from the team below
         'trainings' => residents_collapse($input['trainings'] ?? ''),
     ];
     $errors = [];
@@ -494,7 +678,11 @@ function disaster_contact_validate(array $input, ?PDO $connection = null, ?array
         if (!isset($errors['name']) && $error = disaster_person_name_error($values['name'], true, 'member\'s name')) $errors['name'] = $error;
         if (!array_key_exists($values['member_role'], disaster_member_roles())) $errors['member_role'] = 'Select the member\'s role or team.';
         if ($v2 && !array_key_exists($values['bdrrmc_position'], disaster_bdrrmc_positions())) $errors['bdrrmc_position'] = 'Select the member\'s BDRRMC position.';
-        if ($v2 && !array_key_exists($values['thematic_area'], disaster_thematic_areas())) $errors['thematic_area'] = 'Select the thematic area.';
+        // Thematic area: no longer asked. It follows the team; a saved one is kept while the team stays the same.
+        if ($v2) {
+            $saved_area = (string) ($record['thematic_area'] ?? '');
+            $values['thematic_area'] = $saved_area !== '' && (string) ($record['member_role'] ?? '') === $values['member_role'] ? $saved_area : (string) disaster_role_thematic_area($values['member_role']);
+        }
         if ($v2 && mb_strlen($values['trainings']) > 255) $errors['trainings'] = 'Keep the trainings to 255 characters.';
         $values['hotline_category'] = '';
     } else {

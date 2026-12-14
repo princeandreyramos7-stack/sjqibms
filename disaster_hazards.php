@@ -5,8 +5,8 @@ require_once __DIR__ . '/includes/live_search.php';
 disaster_require_view();
 $connection = db();
 
-// Risk Profile: for each Purok, the hazards recorded by the BDRRMC, the families living there (from Households) and the
-// vulnerable residents (from Residents), then the list of hazard-prone areas. Families are counted automatically;
+// Risk Profile: the hazard-prone areas recorded by the BDRRMC, with the families living in each Purok (from Households).
+// The vulnerable residents of each Purok are on the Vulnerable Residents page (button at the top). Families are counted automatically;
 // nothing but the hazards is typed in. Kagawad and the System Administrator manage the hazards; the Secretary
 // views only. Health Workers, the Treasurer and residents use Disaster Info instead.
 $can_manage = disaster_can_manage();
@@ -97,8 +97,8 @@ require __DIR__ . '/layout/header.php';
 <div class="app-shell"><?php require __DIR__ . '/layout/sidebar.php'; ?><div class="app-main"><?php require __DIR__ . '/layout/topbar.php'; ?>
 <main class="content">
     <div class="page-heading">
-        <div><h1>Disaster Management</h1><p>Risk Profile: the hazards, families and vulnerable residents of each Purok.<?= $can_manage ? '' : ' View only.' ?></p></div>
-        <?php if ($ready && $can_manage): ?><div class="resident-detail-actions"><a class="btn btn-primary announcements-new-btn" href="disaster_hazard_form.php">Add Hazard Area</a></div><?php endif; ?>
+        <div><h1>Disaster Management</h1><p>Risk Profile: the hazard-prone areas of each Purok and the families living there.<?= $can_manage ? '' : ' View only.' ?></p></div>
+        <?php if ($ready && ($can_manage || $can_view_names)): ?><div class="resident-detail-actions"><?php if ($can_manage): ?><a class="btn btn-primary announcements-new-btn" href="disaster_hazard_form.php">Add Hazard Area</a><?php endif; ?><?php if ($can_view_names): ?><a class="btn btn-light resident-action-btn" href="disaster_vulnerable.php">Vulnerable Residents</a><?php endif; ?></div><?php endif; ?>
     </div>
     <?= disaster_tabs('risk') ?>
     <?php if ($success = flash('disaster_success')): ?><div class="announcement-flash" role="status"><?= e($success) ?></div><?php endif; ?>
@@ -107,30 +107,6 @@ require __DIR__ . '/layout/header.php';
         <div class="dashboard-status warning" role="status">The Risk Profile needs its database tables first. No records have been changed.</div>
     <?php else: ?>
         <section class="dashboard-panel resident-list-panel">
-            <div class="drr-results-head">
-                <h2 class="drr-section-title">By Purok</h2>
-                <?php if ($can_view_names): ?><a class="btn btn-sm btn-outline-secondary" href="disaster_vulnerable_print.php" target="_blank" rel="noopener">Print Vulnerable List (all Puroks)</a><?php endif; ?>
-            </div>
-            <div class="resident-table-wrap">
-                <table class="resident-table drr-table">
-                    <thead><tr><th scope="col">Purok</th><th scope="col">Hazards</th><th scope="col">Families</th><th scope="col">Vulnerable Residents</th><?php if ($can_view_names): ?><th scope="col" class="drr-actions-head">Actions</th><?php endif; ?></tr></thead>
-                    <tbody>
-                    <?php foreach ($risk as $purok => $entry): ?>
-                        <tr>
-                            <td class="resident-name"><?= e($entry['label']) ?></td>
-                            <td><?= $entry['hazards'] === [] ? '<span class="activity-detail-muted">None recorded</span>' : implode(' ', array_map(static fn (array $h): string => '<span class="drr-sub-inline"><span class="drr-risk drr-risk-' . e((string) $h['risk_level']) . '">' . e(disaster_hazard_label($h) . ' (' . (disaster_risk_levels()[$h['risk_level']] ?? ucfirst((string) $h['risk_level'])) . ')') . '</span></span>', $entry['hazards'])) ?></td>
-                            <td><?= e(number_format($entry['families'])) ?></td>
-                            <td><?= $entry['vulnerable_total'] === 0 ? '<span class="activity-detail-muted">None</span>' : e((string) $entry['vulnerable_total']) . ' <span class="drr-muted">(' . e(disaster_vulnerable_summary($entry['vulnerable'])) . ')</span>' ?></td>
-                            <?php if ($can_view_names): ?><td><div class="management-actions drr-actions"><a class="btn btn-sm btn-outline-primary" href="disaster_vulnerable.php?purok=<?= e((string) $purok) ?>">View</a><a class="btn btn-sm btn-outline-secondary" href="disaster_vulnerable_print.php?purok=<?= e((string) $purok) ?>" target="_blank" rel="noopener">Print</a></div></td><?php endif; ?>
-                        </tr>
-                    <?php endforeach; ?>
-                    </tbody>
-                </table>
-            </div>
-            <p class="document-info-note">Families are the households in the Purok with at least one active member (Households). Vulnerable residents are active senior citizens (60+), children under 5, PWD and solo parents (Residents)<?= disaster_priority_visible() ? ', and residents flagged "Priority" from the Health records' : '' ?>; a resident in two groups is counted in both groups but once in the total.</p>
-        </section>
-
-        <section class="dashboard-panel resident-list-panel" style="margin-top: 24px;">
             <h2 class="drr-section-title">Hazard-prone Areas</h2>
             <form class="resident-filters drr-filters" method="get" action="disaster_hazards.php" data-live-search data-live-target="#drr-hazard-results">
                 <div class="resident-filter-group resident-filter-search"><label class="activity-filter-label" for="hazard-search">Search</label><input class="activity-filter-input" type="search" id="hazard-search" name="q" value="<?= e($state['q']) ?>" maxlength="100" placeholder="Area or notes" autocomplete="off" data-live-query></div>

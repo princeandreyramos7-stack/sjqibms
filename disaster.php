@@ -63,7 +63,7 @@ $render_results = static function () use ($records, $total, $first, $last, $tota
     ?>
     <div hidden data-drr-state="<?= e(json_encode(['sort' => $state['sort'], 'dir' => $state['dir']], JSON_THROW_ON_ERROR)) ?>"></div>
     <?php if ($records === []): ?>
-        <div class="dashboard-empty-state"><?= disaster_state_filtered($state) ? 'No matching records found.' : ($can_manage ? 'No incidents yet. Select Add Incident to record the first one.' : 'No incidents have been recorded yet.') ?></div>
+        <div class="dashboard-empty-state"><?= disaster_state_filtered($state) ? 'No matching records found.' : ($can_manage ? 'No records yet. Select Add Incident for a disaster that happened, or Add Activity for a drill, preparedness or mitigation activity.' : 'No incidents have been recorded yet.') ?></div>
     <?php else: ?>
         <?php $export_query = disaster_query_string(array_merge($state, ['page' => 1])); ?>
         <div class="drr-results-head">
@@ -130,7 +130,7 @@ require __DIR__ . '/layout/header.php';
 <main class="content">
     <div class="page-heading">
         <div><h1>Disaster Management</h1><p>Incidents, drills and other disaster risk reduction activities.<?= $can_manage ? '' : ' View only.' ?></p></div>
-        <?php if ($ready && $can_manage): ?><div class="resident-detail-actions"><a class="btn btn-primary announcements-new-btn" href="disaster_form.php">Add Incident</a></div><?php endif; ?>
+        <?php if ($ready && $can_manage): ?><div class="resident-detail-actions"><a class="btn btn-primary announcements-new-btn" href="disaster_form.php?kind=incident">Add Incident</a><a class="btn btn-light resident-action-btn" href="disaster_form.php?kind=activity">Add Activity</a></div><?php endif; ?>
     </div>
     <?= disaster_tabs('records') ?>
     <?php if ($ready && $can_manage): ?><p class="drr-page-link"><a href="disaster_areas.php">Manage Areas</a></p><?php endif; ?>

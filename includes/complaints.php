@@ -252,7 +252,8 @@ function complaints_collect_persons(PDO $connection, array $rows, array $allowed
             if ($contact === '') $contact = (string) ($resident['contact_number'] ?? '');
         }
         if (mb_strlen($name) < 2 || mb_strlen($name) > 180) $errors[] = "Person $label: enter a full name of 2 to 180 characters.";
-        if ($contact !== '' && !preg_match('/^[0-9+()\-\s]{7,30}$/', $contact)) $errors[] = "Person $label: enter a valid contact number.";
+        elseif ($resident_id === null && !preg_match("/^\p{L}[\p{L}\p{M}\s.,'\-]*$/u", $name)) $errors[] = "Person $label: the name may contain only letters, spaces, periods, commas, apostrophes and hyphens.";
+        if ($contact !== '' && !preg_match('/^[0-9+()\-\s]{7,30}$/', $contact)) $errors[] = "Person $label: enter the contact number using numbers only (7 to 30 digits).";
         if (mb_strlen($details) > 255) $errors[] = "Person $label: identifying details are limited to 255 characters.";
         $persons[] = ['role' => $role, 'resident_id' => $resident_id, 'full_name' => $name, 'contact_number' => $contact === '' ? null : $contact, 'address' => $address === '' ? null : $address, 'identifying_details' => $details === '' ? null : $details];
     }
@@ -582,13 +583,13 @@ function complaints_person_fields(string $index, array $person, ?string $fixed_r
     if ($lookup) {
         $html .= '<input type="hidden" name="' . $name('resident_id') . '" value="' . $value('resident_id') . '" data-lookup-id>';
         $html .= '<div class="case-lookup"><label class="form-label" for="' . $id('lookup') . '">Find existing resident <span class="activity-detail-muted">(optional)</span></label>'
-            . '<input class="form-control" type="search" id="' . $id('lookup') . '" placeholder="Type at least 2 characters of the name" autocomplete="off" maxlength="100" data-lookup-query data-summary-skip>'
+            . '<input class="form-control" type="search" id="' . $id('lookup') . '" placeholder="Type at least 2 characters of the name" autocomplete="off" maxlength="100" data-input-filter="name" data-lookup-query data-summary-skip>'
             . '<div class="case-lookup-results" data-lookup-results role="listbox" aria-label="Matching residents"></div>'
             . '<p class="case-lookup-selected" data-lookup-selected' . ($linked ? '' : ' hidden') . '>Linked to resident profile #<span data-lookup-selected-id>' . $value('resident_id') . '</span> <button class="btn btn-sm btn-link" type="button" data-lookup-clear>Remove link</button></p></div>';
     }
     $html .= '<div class="case-person-grid">'
-        . '<div><label class="form-label" for="' . $id('name') . '">Full name</label><input class="form-control" id="' . $id('name') . '" name="' . $name('full_name') . '" value="' . $value('full_name') . '" maxlength="180" data-lookup-name' . $summary . ($linked ? ' readonly' : '') . '></div>'
-        . '<div><label class="form-label" for="' . $id('contact') . '">Contact number</label><input class="form-control" id="' . $id('contact') . '" name="' . $name('contact_number') . '" value="' . $value('contact_number') . '" maxlength="30" inputmode="tel" data-lookup-contact data-summary-skip></div>'
+        . '<div><label class="form-label" for="' . $id('name') . '">Full name</label><input class="form-control" id="' . $id('name') . '" name="' . $name('full_name') . '" value="' . $value('full_name') . '" maxlength="180" data-input-filter="name" data-lookup-name' . $summary . ($linked ? ' readonly' : '') . '></div>'
+        . '<div><label class="form-label" for="' . $id('contact') . '">Contact number</label><input class="form-control" id="' . $id('contact') . '" name="' . $name('contact_number') . '" value="' . $value('contact_number') . '" maxlength="30" inputmode="numeric" data-input-filter="phone" data-lookup-contact data-summary-skip></div>'
         . '<div class="case-person-wide"><label class="form-label" for="' . $id('address') . '">Address</label><input class="form-control" id="' . $id('address') . '" name="' . $name('address') . '" value="' . $value('address') . '" maxlength="500" data-lookup-address data-summary-skip></div>'
         . '<div class="case-person-wide"><label class="form-label" for="' . $id('details') . '">Identifying details <span class="activity-detail-muted">(optional)</span></label><input class="form-control" id="' . $id('details') . '" name="' . $name('identifying_details') . '" value="' . $value('identifying_details') . '" maxlength="255" placeholder="e.g. approximate age, description" data-summary-skip></div>'
         . '</div></div>';

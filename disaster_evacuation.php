@@ -11,15 +11,18 @@ $can_view_names = disaster_can_view_vulnerable();
 
 // Evacuation tracking: evacuees per center against capacity, and the check-in list (current by default) with search,
 // incident, center and status filters. Each family row opens to show who came; members can leave before the rest.
-// Non-resident evacuees are listed below the families. With an incident chosen, "Not yet evacuated" lists the residents
-// of its affected Puroks who are not in a center (vulnerable residents first) for the rescue team.
+// Non-resident evacuees are listed below the families. Only with an ongoing incident chosen in the filter, "Not yet
+// evacuated" lists the residents of its affected Puroks who are not in a center (vulnerable residents first) for the
+// rescue team, set apart below the evacuees; otherwise the section is not shown at all.
 // Check-out and removal of a mistaken entry are POST actions (disaster_evac_action.php).
 $per_page = 15;
 $state = [
     'q' => mb_substr(residents_collapse((string) ($_GET['q'] ?? '')), 0, 100),
     'incident' => filter_var($_GET['incident'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: null,
     'center' => filter_var($_GET['center'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: null,
-    'status' => in_array($_GET['status'] ?? '', ['departed', 'all', 'archived'], true) ? (string) $_GET['status'] : '',
+    // Show: in centers now (default), Departed (checked out) or Removed entries (archived mistakes). An old link with
+    // status=all ("All check-ins", no longer offered) opens the default list.
+    'status' => in_array($_GET['status'] ?? '', ['departed', 'archived'], true) ? (string) $_GET['status'] : '',
     'page' => max(1, (int) ($_GET['page'] ?? 1)),
 ];
 $rows = [];
@@ -31,7 +34,7 @@ $occupancy = [];
 $total = 0;
 $page = 1;
 $total_pages = 1;
-$status_where = static fn (string $alias): string => match ($state['status']) { 'departed' => "$alias.departed_at IS NOT NULL AND $alias.archived_at IS NULL", 'all' => "$alias.archived_at IS NULL", 'archived' => "$alias.archived_at IS NOT NULL", default => "$alias.departed_at IS NULL AND $alias.archived_at IS NULL" };
+$status_where = static fn (string $alias): string => match ($state['status']) { 'departed' => "$alias.departed_at IS NOT NULL AND $alias.archived_at IS NULL", 'archived' => "$alias.archived_at IS NOT NULL", default => "$alias.departed_at IS NULL AND $alias.archived_at IS NULL" };
 if ($ready) {
     [$family, $joins] = disaster_family_sql('e');
     $where = [$status_where('e')];
@@ -67,7 +70,12 @@ if ($ready) {
         $statement->execute($guest_params);
         $guests = $statement->fetchAll();
     }
-    if ($state['incident'] !== null && $can_view_names) $not_evacuated = disaster_not_evacuated($connection, $state['incident']);
+    if ($state['incident'] !== null && $can_view_names) {
+        foreach (disaster_open_incidents($connection) as $open_incident) {
+            if ((int) $open_incident['id'] !== $state['incident']) continue;
+            $not_evacuated = disaster_not_evacuated($connection, $state['incident']) + ['incident' => disaster_incident_label($open_incident)];
+        }
+    }
     $centers = $connection->query("SELECT id, name, capacity, status FROM drr_evacuation_centers WHERE archived_at IS NULL ORDER BY FIELD(status, 'open', 'full', 'standby', 'closed'), name")->fetchAll();
     $occupancy = disaster_center_occupancy($connection);
 }
@@ -121,11 +129,14 @@ $render_results = static function () use ($rows, $guests, $not_evacuated, $cente
             $families = $occupancy[(int) $center['id']]['families'] ?? 0;
             $guest_count = $occupancy[(int) $center['id']]['guests'] ?? 0;
             $percent = min(100, (int) round($persons / max(1, (int) $center['capacity']) * 100)); ?>
-            <div class="drr-occupancy-card" role="listitem">
+            <?php // Each center card shows the evacuees there (the Center filter); the chosen one again shows every center.
+            $chosen = $state['center'] === (int) $center['id']; ?>
+            <div class="drr-occupancy-item" role="listitem"><a class="drr-occupancy-card<?= $chosen ? ' is-active' : '' ?>" href="<?= e($url(['center' => $chosen ? null : (int) $center['id'], 'page' => 1])) ?>" data-drr-center-filter="<?= $chosen ? '' : e((string) $center['id']) ?>" aria-label="<?= e(($chosen ? 'Show the evacuees of every center' : 'Show the evacuees at ' . $center['name'])) ?>"<?= $chosen ? ' aria-current="true"' : '' ?>>
                 <div class="drr-occupancy-top"><strong><?= e($center['name']) ?></strong><?= disaster_center_status_badge(disaster_center_effective_status($center, $persons)) ?></div>
                 <div class="drr-occupancy-bar<?= $percent >= 100 ? ' is-full' : ($percent >= 80 ? ' is-high' : '') ?>" role="progressbar" aria-valuemin="0" aria-valuemax="<?= e((string) $center['capacity']) ?>" aria-valuenow="<?= e((string) $persons) ?>"><span style="width: <?= e((string) $percent) ?>%"></span></div>
                 <p><strong><?= e(number_format($persons)) ?></strong> of <?= e(number_format((int) $center['capacity'])) ?> persons · <?= e((string) $families) ?> famil<?= $families === 1 ? 'y' : 'ies' ?><?= $guest_count > 0 ? ' · ' . e((string) $guest_count) . ' non-resident' . ($guest_count === 1 ? '' : 's') : '' ?></p>
-            </div>
+                <span class="drr-occupancy-link" aria-hidden="true"><?= $chosen ? 'Showing this center · click to show all' : 'See who is here' ?></span>
+            </a></div>
         <?php endforeach; ?>
         <?php if ($centers === []): ?><div class="dashboard-empty-state">No evacuation centers yet. Add them in the Evacuation Centers tab.</div><?php endif; ?>
     </div>
@@ -203,11 +214,10 @@ $render_results = static function () use ($rows, $guests, $not_evacuated, $cente
         </ul>
     <?php endif; ?>
 
-    <?php if ($can_view_names): ?>
-        <h2 class="drr-section-title">Not yet evacuated</h2>
-        <?php if ($not_evacuated === null): ?>
-            <p class="activity-history-meta">Choose an incident in the filter above to list the residents of its affected Puroks who are not in a center yet.</p>
-        <?php elseif ($not_evacuated['puroks'] === []): ?>
+    <?php if ($can_view_names && $not_evacuated !== null): ?>
+        <section class="drr-not-evacuated" aria-labelledby="drr-not-evacuated-title">
+        <h2 class="drr-section-title" id="drr-not-evacuated-title">Not yet evacuated <span class="drr-section-sub"><?= e($not_evacuated['incident']) ?></span></h2>
+        <?php if ($not_evacuated['puroks'] === []): ?>
             <p class="activity-history-meta">This incident has no Purok among its affected areas<?= $not_evacuated['places'] !== [] ? ' (only ' . e(implode(', ', $not_evacuated['places'])) . ')' : '' ?>, so no residents can be listed.</p>
         <?php else: ?>
             <p class="activity-history-meta"><strong><?= e(number_format($not_evacuated['total'])) ?></strong> resident<?= $not_evacuated['total'] === 1 ? '' : 's' ?> of <?= e(implode(', ', $not_evacuated['puroks'])) ?> not checked in for this incident. Vulnerable residents first: this is the list for the rescue team.<?= $not_evacuated['places'] !== [] ? ' Places (' . e(implode(', ', $not_evacuated['places'])) . ') have no residents of their own.' : '' ?></p>
@@ -243,6 +253,7 @@ $render_results = static function () use ($rows, $guests, $not_evacuated, $cente
                 <?php if ($not_evacuated['total'] > count($not_evacuated['rows'])): ?><p class="activity-history-meta">Showing the first <?= e((string) count($not_evacuated['rows'])) ?>.</p><?php endif; ?>
             <?php endif; ?>
         <?php endif; ?>
+        </section>
     <?php endif;
 };
 if ($ready && live_search_is_request()) live_search_respond($render_results);
@@ -271,7 +282,7 @@ require __DIR__ . '/layout/header.php';
                 <div class="resident-filter-group resident-filter-search"><label class="activity-filter-label" for="evac-search">Search</label><input class="activity-filter-input" type="search" id="evac-search" name="q" value="<?= e($state['q']) ?>" maxlength="100" placeholder="Family, member, household no. or remarks" autocomplete="off" data-live-query></div>
                 <div class="resident-filter-group"><label class="activity-filter-label" for="evac-incident">Incident</label><select class="activity-filter-select" id="evac-incident" name="incident"><option value="">All</option><?php foreach ($incidents as $incident): ?><option value="<?= e((string) $incident['id']) ?>" <?= $state['incident'] === (int) $incident['id'] ? 'selected' : '' ?>><?= e(disaster_incident_label($incident)) ?></option><?php endforeach; ?></select></div>
                 <div class="resident-filter-group"><label class="activity-filter-label" for="evac-center">Center</label><select class="activity-filter-select" id="evac-center" name="center"><option value="">All</option><?php foreach ($all_centers as $center): ?><option value="<?= e((string) $center['id']) ?>" <?= $state['center'] === (int) $center['id'] ? 'selected' : '' ?>><?= e($center['name']) ?><?= $center['archived_at'] !== null ? ' (archived)' : '' ?></option><?php endforeach; ?></select></div>
-                <div class="resident-filter-group"><label class="activity-filter-label" for="evac-status">Show</label><select class="activity-filter-select" id="evac-status" name="status"><option value="">In centers now</option><option value="departed" <?= $state['status'] === 'departed' ? 'selected' : '' ?>>Departed</option><option value="all" <?= $state['status'] === 'all' ? 'selected' : '' ?>>All check-ins</option><option value="archived" <?= $state['status'] === 'archived' ? 'selected' : '' ?>>Removed entries</option></select></div>
+                <div class="resident-filter-group"><label class="activity-filter-label" for="evac-status">Show</label><select class="activity-filter-select" id="evac-status" name="status"><option value="">In centers now</option><option value="departed" <?= $state['status'] === 'departed' ? 'selected' : '' ?>>Departed</option><option value="archived" <?= $state['status'] === 'archived' ? 'selected' : '' ?>>Removed entries</option></select></div>
                 <div class="activity-filter-actions"><button class="btn btn-primary btn-sm" type="submit" data-live-submit>Apply</button><a class="btn btn-outline-secondary btn-sm" href="disaster_evacuation.php" data-live-reset>Reset</a></div>
             </form>
             <div id="drr-evac-results" class="live-search-results"><?php $render_results(); ?></div>

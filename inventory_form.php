@@ -11,7 +11,9 @@ if ($id) inventory_require_item_visible($connection, $record);   // Treasurer: n
 if ($record && $record['archived_at'] !== null) { flash('inventory_error', 'Restore this item before editing it.'); redirect('inventory_view.php?id=' . $id); }
 $is_edit = $record !== null;
 $fields = inventory_fields();
-$values = $record ? array_intersect_key($record, array_flip($fields)) : ['item_type' => 'equipment', 'status' => 'available', 'item_condition' => 'good', 'unit' => 'pcs'] + array_fill_keys($fields, null);
+// Type follows the category once the category kinds exist (migration 20261213_inventory_category_type): a new item has
+// no type until its category is chosen.
+$values = $record ? array_intersect_key($record, array_flip($fields)) : ['item_type' => inventory_category_types_ready($connection) ? '' : 'equipment', 'status' => 'available', 'item_condition' => 'good', 'unit' => 'pcs'] + array_fill_keys($fields, null);
 $errors = [];
 $form_error = null;
 
@@ -86,6 +88,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $categories = inventory_list($connection, 'categories', $record ? (int) $record['category_id'] : null);
 if (inventory_hide_medical()) $categories = array_values(array_filter($categories, static fn (array $row): bool => (int) $row['id'] !== (int) inventory_medical_category_id($connection)));
 $locations = inventory_list($connection, 'locations', $record ? (int) $record['location_id'] : null);
+// Type and the fields for one kind only (shown or hidden again by assets/js/inventory_form.js when the category changes):
+// the Type is asked only for a category of both kinds (Medical) or before the migration; Equipment hides the supply
+// fields (Used for Relief & Assistance, Reorder level, Expiry date), Supply hides Serial number and Custodian.
+$kinds_ready = inventory_category_types_ready($connection);
+$kinds = array_column($categories, 'item_type', 'id');
+$current_category = (int) ($values['category_id'] ?? 0);
+$current_kind = $kinds[$current_category] ?? null;
+$kept_type = $is_edit && (int) $record['category_id'] === $current_category && (string) $record['item_type'] !== $current_kind;
+$ask_type = !$kinds_ready || isset($errors['item_type']) || ($current_category > 0 && ($current_kind === null || $kept_type));
+$type_now = $current_kind !== null && !$kept_type ? $current_kind : (string) ($values['item_type'] ?? '');
+$for = static fn (string $kind): string => ' data-inv-for="' . $kind . '"' . ($type_now !== $kind ? ' hidden' : '');
+$kind_notes = ['supply' => 'Supply: used up and given out (e.g. rice, bond paper).', 'equipment' => 'Equipment: kept, reused and can be borrowed (e.g. chairs, radios).'];
 $field_class = static fn (string $field): string => isset($errors[$field]) ? ' is-invalid' : '';
 $field_error = static fn (string $field): string => isset($errors[$field]) ? '<div class="invalid-feedback">' . e($errors[$field]) . '</div>' : '';
 $val = static fn (string $field): string => (string) ($values[$field] ?? '');
@@ -105,7 +119,7 @@ require __DIR__ . '/layout/header.php';
     <a class="announcement-back" href="<?= e($cancel) ?>" data-form-confirm="custom" data-dialog-heading="Discard changes?" data-dialog-message="Are you sure you want to leave this form? Any unsaved changes will be lost." data-dialog-confirm="Discard Changes" data-dialog-danger="true"><span aria-hidden="true">&larr;</span> Back</a>
     <div class="page-heading"><div><h1><?= e($page_title) ?></h1><p><?= $is_edit ? 'Item code ' . e($record['item_code']) . '. The item code never changes.' : 'The item code (INV-###) is assigned automatically when the item is saved.' ?></p></div></div>
     <?php if ($form_error !== null): ?><div class="alert alert-danger" role="alert"><?= e($form_error) ?></div><?php elseif ($errors !== []): ?><div class="alert alert-danger" role="alert">Please correct the highlighted fields.</div><?php endif; ?>
-    <form method="post" enctype="multipart/form-data">
+    <form method="post" enctype="multipart/form-data" data-inv-item-form data-inv-ready="<?= $kinds_ready ? '1' : '0' ?>" data-inv-category="<?= $is_edit ? e((string) $record['category_id']) : '' ?>" data-inv-type="<?= $is_edit ? e((string) $record['item_type']) : '' ?>">
         <?= csrf_field() ?>
         <?php if ($is_edit): ?><input type="hidden" name="form_updated_at" value="<?= e($record['updated_at']) ?>"><?php endif; ?>
         <input type="hidden" name="MAX_FILE_SIZE" value="<?= INVENTORY_PHOTO_MAX_BYTES ?>">
@@ -115,10 +129,11 @@ require __DIR__ . '/layout/header.php';
             <div class="resident-grid">
                 <div class="resident-grid-full"><label class="form-label" for="name">Item name <span class="resident-required" aria-hidden="true">*</span></label><input class="form-control<?= $field_class('name') ?>" id="name" name="name" maxlength="150" value="<?= e($val('name')) ?>" required placeholder="e.g. Monobloc chairs"><?= $field_error('name') ?></div>
                 <div class="resident-grid-full"><label class="form-label" for="description">Description</label><textarea class="form-control<?= $field_class('description') ?>" id="description" name="description" rows="2" maxlength="2000"><?= e($val('description')) ?></textarea><?= $field_error('description') ?></div>
-                <div><label class="form-label" for="item_type">Type <span class="resident-required" aria-hidden="true">*</span></label><?= $select('item_type', inventory_types(), $val('item_type')) ?><div class="form-text">Supplies are used up (e.g. bond paper); equipment is kept and reused.</div><?= $field_error('item_type') ?></div>
-                <div><label class="form-label" for="category_id">Category <span class="resident-required" aria-hidden="true">*</span></label><?= $select('category_id', array_column($categories, 'name', 'id'), $val('category_id'), 'Select category') ?><?= $field_error('category_id') ?></div>
+                <div><label class="form-label" for="category_id">Category <span class="resident-required" aria-hidden="true">*</span></label><select class="form-select<?= $field_class('category_id') ?>" id="category_id" name="category_id" data-inv-category><option value="">Select category</option><?php foreach ($categories as $row): ?><option value="<?= e((string) $row['id']) ?>" data-kind="<?= e((string) ($row['item_type'] ?? '')) ?>" <?= (string) $row['id'] === $val('category_id') ? 'selected' : '' ?>><?= e($row['name']) ?></option><?php endforeach; ?></select><div class="form-text" data-inv-kind-note><?= $kinds_ready && !$ask_type && $type_now !== '' ? e($kind_notes[$type_now] ?? '') : '' ?></div><?= $field_error('category_id') ?></div>
+                <div data-inv-type-field<?= $ask_type ? '' : ' hidden' ?>><label class="form-label" for="item_type"><?= $kinds_ready ? 'Supply or equipment?' : 'Type' ?> <span class="resident-required" aria-hidden="true">*</span></label><?= $select('item_type', inventory_types(), $val('item_type'), $kinds_ready ? 'Select' : '') ?><div class="form-text">Supplies are used up (e.g. medicines, bond paper); equipment is kept and reused (e.g. a BP monitor).</div><?= $field_error('item_type') ?></div>
                 <div><label class="form-label" for="location_id">Location <span class="resident-required" aria-hidden="true">*</span></label><?= $select('location_id', array_column($locations, 'name', 'id'), $val('location_id'), 'Select location') ?><?= $field_error('location_id') ?></div>
-                <div><label class="form-label" for="custodian">Accountable person / custodian</label><input class="form-control<?= $field_class('custodian') ?>" id="custodian" name="custodian" maxlength="150" value="<?= e($val('custodian')) ?>"><?= $field_error('custodian') ?></div>
+                <?php if (inventory_assistance_use_ready($connection)): ?><div<?= $for('supply') ?>><label class="form-label" for="assistance_use">Used for Relief &amp; Assistance</label><?= $select('assistance_use', inventory_assistance_use_options($record['assistance_use'] ?? null), $val('assistance_use'), 'Not yet classified') ?><div class="form-text">The assistance this supply is given for (e.g. rice, noodles, canned goods: Food). Give Assistance lists it under that category.</div><?= $field_error('assistance_use') ?></div><?php endif; ?>
+                <div<?= $for('equipment') ?>><label class="form-label" for="custodian">Accountable person / custodian</label><input class="form-control<?= $field_class('custodian') ?>" id="custodian" name="custodian" maxlength="150" value="<?= e($val('custodian')) ?>"><?= $field_error('custodian') ?></div>
             </div>
             <p class="resident-static inventory-form-note">Need another category or location? Add it in <a class="activity-detail-link" href="inventory_lists.php">Categories &amp; Locations</a>.</p>
         </fieldset>
@@ -130,15 +145,15 @@ require __DIR__ . '/layout/header.php';
                 <div><label class="form-label" for="unit">Unit <span class="resident-required" aria-hidden="true">*</span></label><input class="form-control<?= $field_class('unit') ?>" id="unit" name="unit" maxlength="30" value="<?= e($val('unit')) ?>" list="inventory-units" required><datalist id="inventory-units"><?php foreach (inventory_units() as $unit): ?><option value="<?= e($unit) ?>"></option><?php endforeach; ?></datalist><?= $field_error('unit') ?></div>
                 <div><label class="form-label" for="status">Status <span class="resident-required" aria-hidden="true">*</span></label><?= $select('status', inventory_statuses(), $val('status')) ?><div class="form-text">For supplies, Low Stock is set automatically when the quantity reaches the reorder level.</div><?= $field_error('status') ?></div>
                 <div><label class="form-label" for="item_condition">Condition <span class="resident-required" aria-hidden="true">*</span></label><?= $select('item_condition', inventory_conditions(), $val('item_condition')) ?><?= $field_error('item_condition') ?></div>
-                <div><label class="form-label" for="reorder_level">Reorder level <span class="activity-detail-muted">(supplies)</span></label><input class="form-control<?= $field_class('reorder_level') ?>" type="number" id="reorder_level" name="reorder_level" min="0" step="1" inputmode="numeric" value="<?= e($val('reorder_level')) ?>"><div class="form-text">Ignored for equipment.</div><?= $field_error('reorder_level') ?></div>
-                <div><label class="form-label" for="expiry_date">Expiry date <span class="activity-detail-muted">(e.g. medicines)</span></label><input class="form-control<?= $field_class('expiry_date') ?>" type="date" id="expiry_date" name="expiry_date" value="<?= e($val('expiry_date')) ?>"><?= $field_error('expiry_date') ?></div>
+                <div<?= $for('supply') ?>><label class="form-label" for="reorder_level">Reorder level</label><input class="form-control<?= $field_class('reorder_level') ?>" type="number" id="reorder_level" name="reorder_level" min="0" step="1" inputmode="numeric" value="<?= e($val('reorder_level')) ?>"><div class="form-text">Low Stock is shown when the quantity reaches this number.</div><?= $field_error('reorder_level') ?></div>
+                <div<?= $for('supply') ?>><label class="form-label" for="expiry_date">Expiry date <span class="activity-detail-muted">(e.g. medicines)</span></label><input class="form-control<?= $field_class('expiry_date') ?>" type="date" id="expiry_date" name="expiry_date" value="<?= e($val('expiry_date')) ?>"><?= $field_error('expiry_date') ?></div>
             </div>
         </fieldset>
 
         <fieldset class="resident-section">
             <legend>Identification and Acquisition</legend>
             <div class="resident-grid">
-                <div><label class="form-label" for="serial_number">Serial number</label><input class="form-control<?= $field_class('serial_number') ?>" id="serial_number" name="serial_number" maxlength="100" value="<?= e($val('serial_number')) ?>"><?= $field_error('serial_number') ?></div>
+                <div<?= $for('equipment') ?>><label class="form-label" for="serial_number">Serial number</label><input class="form-control<?= $field_class('serial_number') ?>" id="serial_number" name="serial_number" maxlength="100" value="<?= e($val('serial_number')) ?>"><?= $field_error('serial_number') ?></div>
                 <div><label class="form-label" for="property_number">Property number</label><input class="form-control<?= $field_class('property_number') ?>" id="property_number" name="property_number" maxlength="100" value="<?= e($val('property_number')) ?>"><?= $field_error('property_number') ?></div>
                 <div><label class="form-label" for="date_acquired">Date acquired</label><input class="form-control<?= $field_class('date_acquired') ?>" type="date" id="date_acquired" name="date_acquired" max="<?= e(date('Y-m-d')) ?>" value="<?= e($val('date_acquired')) ?>"><?= $field_error('date_acquired') ?></div>
                 <div><label class="form-label" for="unit_cost">Unit cost (₱)</label><input class="form-control<?= $field_class('unit_cost') ?>" id="unit_cost" name="unit_cost" inputmode="decimal" maxlength="14" value="<?= e($val('unit_cost')) ?>" placeholder="0.00"><?= $field_error('unit_cost') ?></div>
@@ -168,3 +183,4 @@ require __DIR__ . '/layout/header.php';
 </section>
 </main>
 <?php require __DIR__ . '/layout/footer.php'; ?></div></div>
+<script src="assets/js/inventory_form.js?v=<?= e((string) @filemtime(__DIR__ . '/assets/js/inventory_form.js')) ?>"></script>

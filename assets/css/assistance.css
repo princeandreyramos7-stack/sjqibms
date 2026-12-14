@@ -24,8 +24,40 @@
 .ast-choice:focus-within { outline: 3px solid rgba(36, 107, 85, .25); outline-offset: 2px; }
 .ast-block { margin-top: 12px; }
 .ast-block[hidden] { display: none; }
-.ast-item-line { grid-template-columns: minmax(0, 1fr) 110px minmax(120px, auto); align-items: center; }
-.ast-item-line[hidden] { display: none; }
+.ast-source-static { margin: 0; padding: 10px 0 4px; font-weight: 600; }
+[data-ast-source-cash][hidden], [data-ast-source-inkind][hidden] { display: none; }
+.ast-pick-list { max-height: 360px; margin-top: 8px; padding-right: 4px; overflow-y: auto; }
+.ast-pick-list[hidden] { display: none; }
+.ast-pick-list .case-lookup-option { width: 100%; }
+/* Beneficiary filters: the search (wide) first, then Purok and Sector; on a tablet the search takes its own line. */
+.ast-filter-grid { grid-template-columns: minmax(0, 1fr) minmax(150px, 200px) minmax(150px, 200px); }
+@media (max-width: 900px) { .ast-filter-grid { grid-template-columns: 1fr 1fr; } .ast-filter-grid .drr-search-box { grid-column: 1 / -1; } }
+@media (max-width: 600px) { .ast-filter-grid { grid-template-columns: 1fr; } }
+/* Related incident, above the beneficiary list; its affected area is named under it. */
+.ast-incident-row { margin-bottom: 14px; }
+.ast-incident-area { color: var(--green); font-weight: 600; }
+.ast-incident-area[hidden] { display: none; }
+/* Household (new record): a tick box on each household; ticked rows are highlighted. */
+.ast-pick-list .ast-hh-option { flex-direction: row; align-items: flex-start; gap: 8px; margin: 0 0 6px; cursor: pointer; }
+.ast-pick-list .ast-hh-option .form-check-input { flex: 0 0 auto; margin-top: 3px; }
+.ast-pick-list .ast-hh-option .ast-pick-text { display: flex; flex-direction: column; gap: 2px; color: var(--ink); font-size: 13px; }
+.ast-pick-list .ast-hh-option:has(.form-check-input:checked) { border-color: var(--green); background: var(--green-soft); }
+[data-ast-hh-tools][hidden], [data-ast-hh-picked][hidden] { display: none; }
+.ast-item-search { max-width: 320px; margin-bottom: 8px; }
+.ast-item-list { display: grid; gap: 6px; max-height: 380px; margin: 0 0 6px; padding: 0 4px 0 0; overflow-y: auto; list-style: none; }
+.ast-item-heading { margin-top: 6px; color: var(--muted); font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.ast-item-heading:first-child { margin-top: 0; }
+.ast-item-row { display: grid; grid-template-columns: minmax(0, 1fr) 140px; gap: 10px; align-items: center; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.ast-item-row:has(input[type="checkbox"]:checked) { border-color: var(--green); background: var(--green-soft); }
+.ast-item-check { display: flex; align-items: flex-start; gap: 10px; margin: 0; cursor: pointer; }
+.ast-item-check .form-check-input { flex: 0 0 auto; margin-top: 3px; accent-color: var(--green); }
+.ast-item-check span { display: flex; flex-direction: column; }
+.ast-item-check small { color: var(--muted); font-size: 12px; }
+.ast-item-qty:disabled { background: #f4f6f5; pointer-events: none; }   /* a click on it reaches the row, which ticks the item */
+.ast-item-row { cursor: pointer; }
+.ast-item-row:hover { border-color: var(--green); }
+.ast-item-count { margin-top: 0; }
+[data-ast-item-empty][hidden] { display: none; }
 .ast-unit { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .ast-add-line { margin-top: 8px; }
 .ast-amount { max-width: 260px; }
@@ -45,7 +77,7 @@
     .ast-summary { grid-template-columns: 1fr 1fr; }
     .ast-summary-value { font-size: 18px; }
     .ast-choice { min-width: 0; flex: 1 1 100%; }
-    .ast-item-line { grid-template-columns: minmax(0, 1fr) 90px; }
+    .ast-item-row { grid-template-columns: minmax(0, 1fr) 110px; }
     .ast-unit { grid-column: 1 / -1; }
     .ast-amount { max-width: none; }
 }
@@ -58,6 +90,25 @@
 .ast-bulk-names li { display: flex; flex-direction: column; font-size: 13px; }
 .ast-bulk-names li span { color: var(--muted); font-size: 12px; }
 .ast-bulk-names:empty { display: none; }
+.ast-bulk-check { margin: 0 0 8px; color: #8a5a00; font-size: 13px; font-weight: 600; }
+.ast-bulk-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.ast-bulk-search { max-width: 280px; }
+.ast-bulk-check[hidden], .ast-bulk-tools[hidden], .ast-bulk-search[hidden], [data-ast-bulk-list][hidden], [data-ast-group-field][hidden] { display: none; }
+.ast-pick-row { margin-bottom: 8px; }
+.ast-pick-row .ast-choice { background: #fff; }
+.ast-pick-item { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.ast-pick-item .form-check-input { flex: 0 0 auto; margin-top: 3px; }
+.ast-bulk-names li span.ast-pick-text { display: flex; flex-direction: column; color: var(--ink); font-size: 13px; }
+.ast-bulk-names li span.ast-pick-text > span:not(.ast-check-birth) { color: var(--muted); font-size: 12px; }
+.ast-bulk-names .ast-check-birth { align-self: flex-start; color: #8a5a00; font-size: 11px; }
+.ast-picked { margin-bottom: 8px; }
+.ast-picked[hidden], [data-ast-pick-all][hidden], [data-ast-pick-clear][hidden], [data-ast-bulk-toggle][hidden] { display: none; }
+.ast-picked-title { margin: 0 0 4px; font-size: 13px; font-weight: 700; }
+.ast-picked-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 120px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.ast-picked-list li { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px; border: 1px solid var(--line); border-radius: 999px; background: #fff; font-size: 12px; }
+.ast-picked-list button { border: 0; background: none; padding: 0 6px; color: var(--muted); font-size: 14px; line-height: 1; cursor: pointer; }
+.ast-picked-list button:hover, .ast-picked-list button:focus-visible { color: #b42318; }
+.ast-check-birth { display: inline-block; margin-top: 2px; padding: 1px 8px; border-radius: 999px; background: #fff4d6; color: #8a5a00; font-size: 11px; font-weight: 700; }
 
 /* Claim List (assistance_claims.php) and the household receiver list. */
 .ast-claims { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }

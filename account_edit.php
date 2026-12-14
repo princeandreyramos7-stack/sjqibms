@@ -58,7 +58,7 @@ require __DIR__ . '/layout/header.php';
         <fieldset class="resident-section">
             <legend>Account Details</legend>
             <div class="resident-grid">
-                <div><label class="form-label" for="name">Full name <span class="resident-required" aria-hidden="true">*</span></label><input class="form-control<?= $field_class('name') ?>" id="name" name="name" maxlength="150" value="<?= e($values['name']) ?>" required autocomplete="name"><?= $field_error('name') ?></div>
+                <div><label class="form-label" for="name">Full name <span class="resident-required" aria-hidden="true">*</span></label><input class="form-control<?= $field_class('name') ?>" id="name" name="name" data-input-filter="name" maxlength="150" value="<?= e($values['name']) ?>" required autocomplete="name"><?= $field_error('name') ?></div>
                 <div><label class="form-label" for="email">Email address <span class="resident-required" aria-hidden="true">*</span></label><input class="form-control<?= $field_class('email') ?>" type="email" id="email" name="email" maxlength="190" value="<?= e($values['email']) ?>" required autocomplete="email"><div class="form-text">Used to sign in.</div><?= $field_error('email') ?></div>
             </div>
         </fieldset>
