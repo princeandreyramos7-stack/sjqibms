@@ -51,7 +51,7 @@ function announcements_resident_purok(PDO $connection): ?string
 function announcements_audience_label(string $audience): string
 {
     return [
-        'public' => 'Public', 'all_residents' => 'All Residents', 'purok' => 'Specific Purok', 'barangay_officials' => 'Barangay Officials',
+        'public' => 'Public', 'all_residents' => 'All Residents', 'purok' => 'Specific Purok', 'selected_users' => 'Specific Residents', 'barangay_officials' => 'Barangay Officials',
         'kagawads' => 'Barangay Official accounts only (earlier option)', 'all_staff' => 'All Barangay Staff (earlier option)',
     ][$audience] ?? ucwords(str_replace('_', ' ', $audience));
 }
@@ -96,15 +96,97 @@ function announcements_officials_audience_problem(): ?string
 function announcements_selectable_audiences(PDO $connection, ?string $current = null): array
 {
     $options = ['public' => 'Public', 'all_residents' => 'All Residents', 'purok' => 'Specific Purok'];
+    if (announcements_recipients_ready($connection)) $options['selected_users'] = 'Specific Residents';
     if (announcements_officials_audience_ready($connection)) $options['barangay_officials'] = 'Barangay Officials';
     if ($current !== null && in_array($current, ['kagawads', 'all_staff'], true)) $options[$current] = announcements_audience_label($current);
     return $options;
 }
 
+// ── Specific Residents (migration 20261217_announcement_recipients) ─────────────
+// The residents picked one by one for an announcement (audience 'selected_users'). Until the table exists the option is
+// not offered and such announcements stay hidden, as before.
+function announcements_recipients_ready(PDO $connection): bool
+{
+    static $ready = null;
+    if ($ready === null) $ready = (int) $connection->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'announcement_recipients'")->fetchColumn() === 1;
+    return $ready;
+}
+
+const ANNOUNCEMENTS_MAX_RECIPIENTS = 300;
+
+// The picked residents sent with the form (recipient_ids[]), as unique ids in the order picked.
+function announcements_posted_recipients(array $input): array
+{
+    $ids = [];
+    foreach ((array) ($input['recipient_ids'] ?? []) as $value) if (ctype_digit((string) $value) && (int) $value > 0) $ids[(int) $value] = (int) $value;
+    return array_values($ids);
+}
+
+// Checks the picked residents again on the server: they must exist and be Active (an edit may keep someone already on
+// the list). Returns [ids, error or null].
+function announcements_check_recipients(PDO $connection, array $ids, array $current = []): array
+{
+    if ($ids === []) return [[], 'Select at least one resident.'];
+    if (count($ids) > ANNOUNCEMENTS_MAX_RECIPIENTS) return [$ids, 'Select up to ' . ANNOUNCEMENTS_MAX_RECIPIENTS . ' residents. For more, use All Residents or Specific Purok.'];
+    $statement = $connection->prepare('SELECT id, status' . (residents_archive_ready($connection) ? ', archived_at' : ', NULL AS archived_at') . ' FROM residents WHERE id IN (' . implode(', ', array_fill(0, count($ids), '?')) . ')');
+    $statement->execute($ids);
+    $found = [];
+    foreach ($statement->fetchAll() as $row) $found[(int) $row['id']] = ($row['status'] === 'active' && $row['archived_at'] === null) || in_array((int) $row['id'], $current, true);
+    foreach ($ids as $id) if (empty($found[$id])) return [$ids, 'One of the selected residents is no longer active. Remove the name and try again.'];
+    return [$ids, null];
+}
+
+// Replaces the list of picked residents of an announcement (inside the caller's transaction). Another audience empties it.
+function announcements_save_recipients(PDO $connection, int $announcement_id, array $ids): void
+{
+    if (!announcements_recipients_ready($connection)) return;
+    $connection->prepare('DELETE FROM announcement_recipients WHERE announcement_id = :id')->execute(['id' => $announcement_id]);
+    $insert = $connection->prepare('INSERT INTO announcement_recipients (announcement_id, resident_id) VALUES (:announcement, :resident)');
+    foreach ($ids as $resident_id) $insert->execute(['announcement' => $announcement_id, 'resident' => $resident_id]);
+}
+
+// The picked residents of an announcement, A–Z: id, name, purok, whether they have a mobile number and a portal account.
+function announcements_recipients(PDO $connection, int $announcement_id): array
+{
+    if (!announcements_recipients_ready($connection)) return [];
+    $statement = $connection->prepare("SELECT r.id, r.first_name, r.middle_name, r.last_name, r.suffix, r.purok, r.contact_number, EXISTS (SELECT 1 FROM users u WHERE u.resident_id = r.id AND u.status = 'active') AS has_account FROM announcement_recipients ar INNER JOIN residents r ON r.id = ar.resident_id WHERE ar.announcement_id = :id ORDER BY r.last_name, r.first_name, r.id");
+    $statement->execute(['id' => $announcement_id]);
+    return array_map(static fn (array $r): array => announcements_recipient_item($r), $statement->fetchAll());
+}
+
+// One picked resident as the form and the details page show it ("Purok 2 · 09171234567" / "Purok 2 · no mobile number").
+function announcements_recipient_item(array $row): array
+{
+    $mobile = preg_match('/^09\d{9}$/', (string) ($row['contact_number'] ?? '')) === 1;
+    $meta = residents_purok_label((string) $row['purok']) . ' · ' . ($mobile ? 'gets the text' : 'no mobile number') . (!empty($row['has_account']) ? ' · has a portal account' : '');
+    return ['id' => (int) $row['id'], 'name' => residents_full_name($row), 'meta' => $meta, 'mobile' => $mobile];
+}
+
+// The residents with these ids, in the same order (the form shows them again after a failed save).
+function announcements_recipient_items(PDO $connection, array $ids): array
+{
+    if ($ids === []) return [];
+    $statement = $connection->prepare("SELECT r.id, r.first_name, r.middle_name, r.last_name, r.suffix, r.purok, r.contact_number, EXISTS (SELECT 1 FROM users u WHERE u.resident_id = r.id AND u.status = 'active') AS has_account FROM residents r WHERE r.id IN (" . implode(', ', array_fill(0, count($ids), '?')) . ')');
+    $statement->execute(array_values($ids));
+    $rows = [];
+    foreach ($statement->fetchAll() as $row) $rows[(int) $row['id']] = announcements_recipient_item($row);
+    $items = [];
+    foreach ($ids as $id) if (isset($rows[$id])) $items[] = $rows[$id];
+    return $items;
+}
+
 function announcements_visibility_sql(PDO $connection, array &$params): string
 {
+    // "Specific Residents" (selected_users) is shown to the office and to the picked residents only (announcement_recipients).
+    $selected_ready = announcements_recipients_ready($connection);
     if (announcements_can_manage()) {
-        return "a.audience <> 'selected_users'" . (announcements_health_only() && announcements_category_ready($connection) ? " AND a.category = 'health'" : '');
+        return ($selected_ready ? '1 = 1' : "a.audience <> 'selected_users'") . (announcements_health_only() && announcements_category_ready($connection) ? " AND a.category = 'health'" : '');
+    }
+    $picked = '';
+    if ($selected_ready) {
+        $params[':audience_selected'] = 'selected_users';
+        $params[':viewer_id'] = (int) current_user()['id'];
+        $picked = " OR (a.audience = :audience_selected AND EXISTS (SELECT 1 FROM announcement_recipients ar INNER JOIN users ru ON ru.resident_id = ar.resident_id WHERE ar.announcement_id = a.id AND ru.id = :viewer_id))";
     }
 
     $params[':audience_public'] = 'public';
@@ -117,12 +199,12 @@ function announcements_visibility_sql(PDO $connection, array &$params): string
     }
     $purok = announcements_resident_purok($connection);
     if ($purok === null) {
-        return "a.audience IN (:audience_public, :audience_all$staff)";
+        return "(a.audience IN (:audience_public, :audience_all$staff)$picked)";
     }
 
     $params[':audience_purok'] = 'purok';
     $params[':target_purok'] = $purok;
-    return "(a.audience IN (:audience_public, :audience_all$staff) OR (a.audience = :audience_purok AND a.target_purok = :target_purok))";
+    return "(a.audience IN (:audience_public, :audience_all$staff) OR (a.audience = :audience_purok AND a.target_purok = :target_purok)$picked)";
 }
 
 function announcements_preview(string $body): string
@@ -217,6 +299,11 @@ function announcement_notification_recipients(PDO $connection, array $announceme
         $statement = $connection->prepare("SELECT u.id FROM users u INNER JOIN residents r ON r.id = u.resident_id WHERE u.role = 'resident' AND u.status = 'active' AND r.status = 'active' AND r.purok = :purok");
         $statement->execute(['purok' => $announcement['target_purok']]);
         $recipients = array_map('intval', $statement->fetchAll(PDO::FETCH_COLUMN));
+    } elseif ($announcement['audience'] === 'selected_users' && announcements_recipients_ready($connection)) {
+        // Specific Residents: the portal accounts of the picked residents.
+        $statement = $connection->prepare("SELECT u.id FROM announcement_recipients ar INNER JOIN users u ON u.resident_id = ar.resident_id WHERE ar.announcement_id = :id AND u.status = 'active'");
+        $statement->execute(['id' => (int) $announcement['id']]);
+        $recipients = array_map('intval', $statement->fetchAll(PDO::FETCH_COLUMN));
     } elseif ($announcement['audience'] === 'barangay_officials') {
         // Barangay Officials: active accounts of the officials roles only (no Health Workers, no residents).
         $roles = barangay_officials_audience_roles();
@@ -240,7 +327,7 @@ function announcement_notification_recipients(PDO $connection, array $announceme
 
 function create_announcement_notifications(PDO $connection, array $announcement): void
 {
-    if ($announcement['audience'] === 'selected_users') {
+    if ($announcement['audience'] === 'selected_users' && !announcements_recipients_ready($connection)) {
         return;
     }
 

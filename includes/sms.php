@@ -122,8 +122,17 @@ function sms_announcement_recipients(PDO $connection, array $announcement): arra
                 $statement = $connection->query($base . " AND u.role IN ('official', 'secretary', 'treasurer')");
                 break;
 
+            case 'selected_users':
+                // Specific Residents: the mobile number on each picked resident's profile (no portal account needed).
+                if ((int) ($announcement['id'] ?? 0) <= 0 || (int) $connection->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'announcement_recipients'")->fetchColumn() !== 1) {
+                    return [];
+                }
+                $statement = $connection->prepare("SELECT DISTINCT r.contact_number FROM announcement_recipients ar INNER JOIN residents r ON r.id = ar.resident_id WHERE ar.announcement_id = :id AND r.status = 'active' AND r.contact_number IS NOT NULL AND r.contact_number <> ''");
+                $statement->execute(['id' => (int) $announcement['id']]);
+                break;
+
             default:
-                // 'selected_users' or unknown — do not send SMS
+                // Unknown audience — do not send SMS
                 return [];
         }
 
@@ -239,11 +248,6 @@ function semaphore_send(array $numbers, string $message): bool
  */
 function sms_send_announcement(PDO $connection, array $announcement): void
 {
-    // SMS is skipped for audience types that do not map to residents with phones
-    if (($announcement['audience'] ?? '') === 'selected_users') {
-        return;
-    }
-
     $numbers = sms_announcement_recipients($connection, $announcement);
     if ($numbers === []) {
         return;

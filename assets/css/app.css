@@ -284,6 +284,7 @@ a { color: inherit; text-decoration: none; }
 .placeholder-action { margin-top: 24px; padding: 11px 18px; }
 .profile-layout { display: grid; grid-template-columns: minmax(220px, .65fr) minmax(0, 1.35fr); gap: 20px; }
 .profile-staff-panel, .profile-admin-note { margin-top: 20px; }
+.profile-gate-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 /* Resident profile: Documents section */
 .resident-documents { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line); }
 .resident-documents-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px 16px; margin-bottom: 12px; }
@@ -725,6 +726,22 @@ a { color: inherit; text-decoration: none; }
 .case-lookup-empty { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
 .case-lookup-selected { margin: 6px 0 0; color: var(--green); font-size: 12.5px; font-weight: 600; }
 .case-lookup-selected .btn-link { padding: 0 0 0 6px; color: #b42318; font-size: 12px; }
+/* Announcements: Specific Residents (picked list on the form and the details page) */
+.ann-recipient-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; font-size: 13px; }
+.ann-recipient-head .btn-link { padding: 0; color: #b42318; font-size: 12.5px; }
+.ann-recipient-list { display: grid; gap: 6px; margin: 6px 0 0; padding: 0; list-style: none; }
+.ann-recipient-list:empty { display: none; }
+[data-recipients-field] .invalid-feedback:not([hidden]) { display: block; }
+.ann-recipient-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.ann-recipient-list li span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ann-recipient-list li strong { font-size: 13.5px; overflow-wrap: anywhere; }
+.ann-recipient-list li small { color: var(--muted); font-size: 12px; }
+.ann-recipient-list li .btn { flex: none; }
+.announcement-detail .page-heading > .announcement-detail-actions { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
+.announcement-detail-actions .btn { display: inline-flex; align-items: center; height: 42px; padding: 0 18px; border-radius: 7px; font-size: 13px; font-weight: 700; }
+.ann-recipients { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--line); }
+.ann-recipients h2 { margin: 0 0 4px; font-size: 15px; }
+@media (min-width: 768px) { .ann-recipients .ann-recipient-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .case-linked-note { margin: 0 0 14px; padding: 10px 12px; border-radius: 8px; background: var(--green-soft); color: var(--ink); font-size: 13px; }
 .case-compact-list { margin: 0; }
 .case-select-form { max-width: 560px; }

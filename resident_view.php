@@ -42,6 +42,17 @@ $payments = $can_see_payments ? finance_resident_payments($connection, $id) : []
 $paid_total = 0;
 foreach ($payments as $payment) if ($payment['status'] === 'released') $paid_total += finance_cents($payment['amount']);
 $paid_count = count(array_filter($payments, static fn (array $p): bool => $p['status'] === 'released'));
+// Archive (Secretary, System Administrator) and Delete (System Administrator, archived residents with no records).
+$archive_ready = residents_archive_ready($connection);
+$archived = $archive_ready && ($resident['archived_at'] ?? null) !== null;
+$archived_by = null;
+if ($archived && $resident['archived_by'] !== null) {
+    $statement = $connection->prepare('SELECT name FROM users WHERE id = :id');
+    $statement->execute(['id' => $resident['archived_by']]);
+    $archived_by = $statement->fetchColumn() ?: null;
+}
+$delete_blockers = $archived && residents_can_delete() ? residents_delete_blockers($connection, $id) : [];
+$resident_name = residents_full_name($resident);
 $page_title = 'Resident Details'; $active_page = 'residents';
 require __DIR__ . '/layout/header.php';
 ?>
@@ -55,16 +66,35 @@ require __DIR__ . '/layout/header.php';
             <a class="announcement-back" href="residents.php"><span aria-hidden="true">&larr;</span> Back</a>
             <span class="eyebrow">Resident #<?= e((string) $resident['id']) ?></span>
             <h1><?= e(residents_full_name($resident)) ?></h1>
-            <p><?= residents_status_badge($resident['status']) ?> <span class="resident-detail-meta">Profile created <?= e(residents_format_date($resident['created_at'])) ?></span></p>
+            <p><?= residents_status_badge($resident['status']) ?><?= $archived ? ' <span class="resident-status resident-status-inactive">Archived</span>' : '' ?> <span class="resident-detail-meta">Profile created <?= e(residents_format_date($resident['created_at'])) ?></span></p>
         </div>
-        <?php if ($can_manage): ?>
+        <?php if ($can_manage): $rid = e((string) $resident['id']); ?>
             <div class="resident-detail-actions">
-                <a class="btn announcement-edit-btn" href="resident_form.php?id=<?= e((string) $resident['id']) ?>">Edit Resident</a>
-                <a class="btn btn-light resident-action-btn" href="resident_status.php?id=<?= e((string) $resident['id']) ?>">Change Status</a>
-                <a class="btn btn-light resident-action-btn" href="resident_household.php?id=<?= e((string) $resident['id']) ?>">Manage Household</a>
+                <?php if (!$archived): ?>
+                    <a class="btn announcement-edit-btn" href="resident_form.php?id=<?= $rid ?>">Edit Resident</a>
+                    <a class="btn btn-light resident-action-btn" href="resident_status.php?id=<?= $rid ?>">Change Status</a>
+                    <a class="btn btn-light resident-action-btn" href="resident_household.php?id=<?= $rid ?>">Manage Household</a>
+                    <?php if ($archive_ready): $can_archive = in_array($resident['status'], residents_archivable_statuses(), true); ?>
+                        <form method="post" action="resident_action.php" class="doc-action-form"><?= csrf_field() ?><input type="hidden" name="id" value="<?= $rid ?>"><input type="hidden" name="action" value="archive"><input type="hidden" name="reason" value="">
+                            <button class="btn btn-outline-danger" type="submit" data-form-confirm="custom" data-dialog-heading="Archive this resident?" data-dialog-message="<?= e($resident_name . ' will be hidden from the Residents list and kept under Status: Archived. The current household membership is ended and the login account (if any) is suspended. It can be restored.') ?>"<?= $can_archive ? ' data-dialog-reason="Reason (for example moved to another barangay, duplicate profile)"' : ' data-dialog-blocked="Only a resident who is Inactive, Moved, Deceased or Pending can be archived. Use Change Status first." data-dialog-hide-confirm="true"' ?> data-dialog-confirm="Archive" data-dialog-dismiss="Cancel" data-dialog-danger="true">Archive</button>
+                        </form>
+                    <?php endif; ?>
+                <?php else: ?>
+                    <form method="post" action="resident_action.php" class="doc-action-form"><?= csrf_field() ?><input type="hidden" name="id" value="<?= $rid ?>"><input type="hidden" name="action" value="restore">
+                        <button class="btn btn-outline-primary" type="submit" data-form-confirm="custom" data-dialog-heading="Restore this resident?" data-dialog-message="<?= e($resident_name . ' will appear in the Residents list again with the status ' . (residents_status_labels()[$resident['status']] ?? $resident['status']) . '. The household and the login account are not turned back on automatically.') ?>" data-dialog-confirm="Restore" data-dialog-dismiss="Cancel">Restore</button>
+                    </form>
+                    <?php if (residents_can_delete()): ?>
+                        <form method="post" action="resident_action.php" class="doc-action-form"><?= csrf_field() ?><input type="hidden" name="id" value="<?= $rid ?>"><input type="hidden" name="action" value="delete"><input type="hidden" name="reason" value="">
+                            <button class="btn btn-outline-danger" type="submit" data-form-confirm="custom" data-dialog-heading="Delete this resident permanently?" data-dialog-message="<?= e($delete_blockers === [] ? $resident_name . ' will be deleted permanently, with the household membership history. This cannot be undone. The name stays in the Audit Logs.' : $resident_name . ' has records, so the profile must be kept.') ?>"<?= $delete_blockers === [] ? ' data-dialog-reason="Type DELETE to confirm"' : ' data-dialog-blocked="' . e('Cannot be deleted: there are records in ' . residents_join_labels($delete_blockers) . '. The resident stays archived.') . '" data-dialog-hide-confirm="true"' ?> data-dialog-confirm="Delete Permanently" data-dialog-dismiss="Cancel" data-dialog-danger="true">Delete</button>
+                        </form>
+                    <?php endif; ?>
+                <?php endif; ?>
             </div>
         <?php endif; ?>
     </div>
+    <?php if ($archived): ?>
+        <div class="dashboard-status warning" role="status">Archived <?= e(residents_format_date((string) $resident['archived_at'])) ?><?= $archived_by ? ' by ' . e((string) $archived_by) : '' ?>. Reason: <?= e((string) $resident['archive_reason']) ?>. Restore the profile to edit it.</div>
+    <?php endif; ?>
 
     <div class="resident-detail-grid">
         <section class="resident-detail-section">
@@ -250,5 +280,6 @@ require __DIR__ . '/layout/header.php';
         </section>
     <?php endif; ?>
 </article>
+<?php if ($can_manage && $archive_ready) require __DIR__ . '/layout/form_confirm_dialog.php'; ?>
 </main>
 <?php require __DIR__ . '/layout/footer.php'; ?></div></div>

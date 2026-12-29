@@ -7,8 +7,11 @@ require_once __DIR__ . '/roles.php';
 function notification_visibility_clause(array &$params): string
 {
     $user = current_user();
+    // "Specific Residents" (selected_users): shown once its recipient list exists (migration 20261217_announcement_recipients).
+    static $selected_ready = null;
+    if ($selected_ready === null) $selected_ready = (int) db()->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'announcement_recipients'")->fetchColumn() === 1;
     if (in_array($user['role'] ?? '', ['super_admin', 'secretary'], true)) {
-        return "a.audience <> 'selected_users'";
+        return $selected_ready ? '1 = 1' : "a.audience <> 'selected_users'";
     }
 
     $params[':published_status'] = 'published';
@@ -21,7 +24,7 @@ function notification_visibility_clause(array &$params): string
         $params[':staff_audience_' . $index] = $audience;
         $staff .= ', :staff_audience_' . $index;
     }
-    return "a.status = :published_status AND (a.audience IN (:public_audience, :all_audience$staff) OR (a.audience = :purok_audience AND r.status = 'active' AND r.purok IS NOT NULL AND r.purok <> '' AND r.purok = a.target_purok))";
+    return "a.status = :published_status AND (a.audience IN (:public_audience, :all_audience$staff) OR (a.audience = :purok_audience AND r.status = 'active' AND r.purok IS NOT NULL AND r.purok <> '' AND r.purok = a.target_purok)" . ($selected_ready ? " OR (a.audience = 'selected_users' AND EXISTS (SELECT 1 FROM announcement_recipients ar WHERE ar.announcement_id = a.id AND ar.resident_id = u.resident_id))" : '') . ")";
 }
 
 // Unread notifications for the signed-in user: announcement notifications (visibility rules above) plus private,

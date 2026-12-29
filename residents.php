@@ -8,7 +8,9 @@ $per_page = 10;
 $search = residents_collapse((string) ($_GET['q'] ?? ''));
 $purok_filter = residents_collapse((string) ($_GET['purok'] ?? ''));
 $status_filter = (string) ($_GET['status'] ?? '');
-if (!array_key_exists($status_filter, residents_status_labels())) $status_filter = '';
+// Status "Archived" lists the archived residents (migration 20261217_residents_archive); every other view hides them.
+$archive_ready = residents_archive_ready($connection);
+if (!array_key_exists($status_filter, residents_status_labels()) && !($archive_ready && $status_filter === 'archived')) $status_filter = '';
 $age_filter = (string) ($_GET['age'] ?? '');
 if (!in_array($age_filter, ['unknown', 'check'], true) && !array_key_exists($age_filter, residents_age_groups())) $age_filter = '';
 $sex_filter = (string) ($_GET['sex'] ?? '');
@@ -36,7 +38,8 @@ if ($search !== '') {
     $filters['search'] = ["CONCAT_WS(' ', first_name, middle_name, last_name, suffix) LIKE :search_full OR CONCAT_WS(' ', first_name, last_name) LIKE :search_short OR CONCAT_WS(', ', last_name, first_name) LIKE :search_reverse", ['search_full' => $like, 'search_short' => $like, 'search_reverse' => $like]];
 }
 if ($purok_filter !== '') $filters['purok'] = ['purok = :purok', ['purok' => $purok_filter]];
-if ($status_filter !== '') $filters['status'] = ['status = :status', ['status' => $status_filter]];
+if ($status_filter !== '' && $status_filter !== 'archived') $filters['status'] = ['status = :status', ['status' => $status_filter]];
+if ($archive_ready) $filters['archived'] = [$status_filter === 'archived' ? 'archived_at IS NOT NULL' : 'archived_at IS NULL', []];
 if ($age_filter !== '') $filters['age'] = [residents_age_group_condition($connection, $age_filter), []];
 if ($sex_filter !== '') $filters['sex'] = ['sex = :sex', ['sex' => $sex_filter]];
 if ($sector_filter !== '') {
@@ -63,7 +66,7 @@ $count->execute($params);
 $total = (int) $count->fetchColumn();
 $total_pages = max(1, (int) ceil($total / $per_page));
 $page = max(1, min($total_pages, (int) ($_GET['page'] ?? 1)));
-$statement = $connection->prepare('SELECT id, first_name, middle_name, last_name, suffix, birth_date, sex, purok, status' . ($sector_ready ? ', is_pwd, is_solo_parent' : '') . ($groups_ready ? ", (SELECT GROUP_CONCAT(s_t.name ORDER BY s_t.sort_order, s_t.name SEPARATOR '|') FROM resident_sector_members sm_t INNER JOIN resident_sectors s_t ON s_t.id = sm_t.sector_id WHERE sm_t.resident_id = residents.id) AS custom_sectors" : '') . ' FROM residents' . $where_sql . ' ORDER BY created_at DESC, id DESC LIMIT :limit OFFSET :offset');
+$statement = $connection->prepare('SELECT id, first_name, middle_name, last_name, suffix, birth_date, sex, purok, status' . ($archive_ready ? ', archived_at' : '') . ($sector_ready ? ', is_pwd, is_solo_parent' : '') . ($groups_ready ? ", (SELECT GROUP_CONCAT(s_t.name ORDER BY s_t.sort_order, s_t.name SEPARATOR '|') FROM resident_sector_members sm_t INNER JOIN resident_sectors s_t ON s_t.id = sm_t.sector_id WHERE sm_t.resident_id = residents.id) AS custom_sectors" : '') . ' FROM residents' . $where_sql . ' ORDER BY created_at DESC, id DESC LIMIT :limit OFFSET :offset');
 foreach ($params as $key => $value) $statement->bindValue($key, $value);
 $statement->bindValue('limit', $per_page, PDO::PARAM_INT);
 $statement->bindValue('offset', ($page - 1) * $per_page, PDO::PARAM_INT);
@@ -116,7 +119,7 @@ $active_filter_labels = array_values(array_filter([
     $purok_filter !== '' ? residents_purok_label($purok_filter) : '',
     $age_filter !== '' ? ($age_filter === 'unknown' ? 'Unknown age' : ($age_filter === 'check' ? 'Check birthdate (over ' . RESIDENTS_MAX_AGE . ' years)' : residents_age_groups()[$age_filter]['label'] . ' (' . residents_age_groups()[$age_filter]['range'] . ')')) : '',
     $sex_filter !== '' ? residents_sex_labels()[$sex_filter] : '',
-    $status_filter !== '' ? residents_status_labels()[$status_filter] : '',
+    $status_filter !== '' ? ($status_filter === 'archived' ? 'Archived' : residents_status_labels()[$status_filter]) : '',
     $sector_filter !== '' ? ($sector_filter === 'none' ? 'No sector' : 'Sector: ' . $sector_options[$sector_filter]) : '',
 ]));
 $can_manage = residents_can_manage();
@@ -125,7 +128,35 @@ $first_shown = $total === 0 ? 0 : ($page - 1) * $per_page + 1;
 $last_shown = min($total, $page * $per_page);
 
 // Results markup shared by the full page and Live Search responses (same authorized query and dataset for table and cards).
-$render_results = static function () use ($records, $active_filter_labels, $folder_counts, $first_shown, $last_shown, $total, $can_manage, $total_pages, $page, $page_url): void { ?>
+// Row buttons: View, Edit, and Archive (Restore and, for the System Administrator, Delete on archived residents). The
+// actions come back to this same list (filters and page kept).
+$list_return = http_build_query(array_filter(['q' => $search, 'purok' => $purok_filter, 'status' => $status_filter, 'age' => $age_filter, 'sex' => $sex_filter, 'sector' => $sector_filter, 'view' => $view === 'purok' ? '' : $view, 'page' => $page > 1 ? $page : null], static fn ($v): bool => $v !== '' && $v !== null));
+$can_delete = $archive_ready && residents_can_delete();
+$row_actions = static function (array $record) use ($can_manage, $archive_ready, $can_delete, $connection, $list_return): string {
+    $id = e((string) $record['id']);
+    $name = residents_full_name($record);
+    $archived = $archive_ready && ($record['archived_at'] ?? null) !== null;
+    $html = '<a class="btn btn-sm btn-outline-primary" href="resident_view.php?id=' . $id . '">View</a>';
+    if (!$can_manage) return $html;
+    $form = static fn (string $action, string $button): string => '<form method="post" action="resident_action.php" class="doc-action-form">' . csrf_field() . '<input type="hidden" name="id" value="' . $id . '"><input type="hidden" name="action" value="' . $action . '"><input type="hidden" name="return" value="' . e($list_return) . '"><input type="hidden" name="reason" value="">' . $button . '</form>';
+    if (!$archived) {
+        $html .= '<a class="btn btn-sm btn-outline-primary" href="resident_form.php?id=' . $id . '">Edit</a>';
+        if (!$archive_ready) return $html;
+        $can_archive = in_array($record['status'], residents_archivable_statuses(), true);
+        return $html . $form('archive', '<button class="btn btn-sm btn-outline-danger" type="submit" data-form-confirm="custom" data-dialog-heading="Archive this resident?" data-dialog-message="' . e($name . ' will be hidden from the Residents list and kept under Status: Archived. The current household membership is ended and the login account (if any) is suspended. It can be restored.') . '"'
+            . ($can_archive ? ' data-dialog-reason="Reason (for example moved to another barangay, duplicate profile)"' : ' data-dialog-blocked="Only a resident who is Inactive, Moved, Deceased or Pending can be archived. Open the resident and use Change Status first." data-dialog-hide-confirm="true"')
+            . ' data-dialog-confirm="Archive" data-dialog-dismiss="Cancel" data-dialog-danger="true">Archive</button>');
+    }
+    $html .= $form('restore', '<button class="btn btn-sm btn-outline-primary" type="submit" data-form-confirm="custom" data-dialog-heading="Restore this resident?" data-dialog-message="' . e($name . ' will appear in the Residents list again with the status ' . (residents_status_labels()[$record['status']] ?? $record['status']) . '. The household and the login account are not turned back on automatically.') . '" data-dialog-confirm="Restore" data-dialog-dismiss="Cancel">Restore</button>');
+    if ($can_delete) {
+        $blockers = residents_delete_blockers($connection, (int) $record['id']);
+        $html .= $form('delete', '<button class="btn btn-sm btn-outline-danger" type="submit" data-form-confirm="custom" data-dialog-heading="Delete this resident permanently?" data-dialog-message="' . e($blockers === [] ? $name . ' will be deleted permanently, with the household membership history. This cannot be undone. The name stays in the Audit Logs.' : $name . ' has records, so the profile must be kept.') . '"'
+            . ($blockers === [] ? ' data-dialog-reason="Type DELETE to confirm"' : ' data-dialog-blocked="' . e('Cannot be deleted: there are records in ' . residents_join_labels($blockers) . '. The resident stays archived.') . '" data-dialog-hide-confirm="true"')
+            . ' data-dialog-confirm="Delete Permanently" data-dialog-dismiss="Cancel" data-dialog-danger="true">Delete</button>');
+    }
+    return $html;
+};
+$render_results = static function () use ($records, $active_filter_labels, $folder_counts, $first_shown, $last_shown, $total, $can_manage, $total_pages, $page, $page_url, $row_actions): void { ?>
         <?php // Updated folder counts travel with every Live Search response; app.js applies them to the folders (data-folder-counts). ?>
         <div hidden data-folder-counts="<?= e(json_encode($folder_counts, JSON_THROW_ON_ERROR)) ?>"></div>
         <?php if ($active_filter_labels !== []): ?>
@@ -147,7 +178,7 @@ $render_results = static function () use ($records, $active_filter_labels, $fold
                             <td><?= $age === null ? '<span class="activity-detail-muted">Unknown</span>' : e((string) $age) ?></td>
                             <td><?= e(residents_purok_label($record['purok'])) ?></td>
                             <td><?= residents_status_badge($record['status']) ?></td>
-                            <td><div class="management-actions"><a class="btn btn-sm btn-outline-primary" href="resident_view.php?id=<?= e((string) $record['id']) ?>">View</a><?php if ($can_manage): ?><a class="btn btn-sm btn-outline-primary" href="resident_form.php?id=<?= e((string) $record['id']) ?>">Edit</a><?php endif; ?></div></td>
+                            <td><div class="management-actions"><?= $row_actions($record) ?></div></td>
                         </tr>
                     <?php endforeach; ?>
                     </tbody>
@@ -159,7 +190,7 @@ $render_results = static function () use ($records, $active_filter_labels, $fold
                         <div class="resident-card-top"><strong><?= e(residents_full_name($record)) ?><?= residents_sector_tags($record) ?></strong><?= residents_status_badge($record['status']) ?></div>
                         <p>#<?= e((string) $record['id']) ?> · <?= e(residents_sex_labels()[$record['sex']] ?? 'Unspecified') ?> · <?= $age === null ? 'Age unknown' : e((string) $age) . ' yrs' ?></p>
                         <p><?= e(residents_purok_label($record['purok'])) ?></p>
-                        <div class="management-actions"><a class="btn btn-sm btn-outline-primary" href="resident_view.php?id=<?= e((string) $record['id']) ?>">View</a><?php if ($can_manage): ?><a class="btn btn-sm btn-outline-primary" href="resident_form.php?id=<?= e((string) $record['id']) ?>">Edit</a><?php endif; ?></div>
+                        <div class="management-actions"><?= $row_actions($record) ?></div>
                     </li>
                 <?php endforeach; ?>
             </ul>
@@ -222,6 +253,7 @@ require __DIR__ . '/layout/header.php';
                 <select class="activity-filter-select" id="resident-status" name="status">
                     <option value="">All Statuses</option>
                     <?php foreach (residents_status_labels() as $value => $label): ?><option value="<?= e($value) ?>" <?= $status_filter === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?>
+                    <?php if ($archive_ready): ?><option value="archived" <?= $status_filter === 'archived' ? 'selected' : '' ?>>Archived</option><?php endif; ?>
                 </select>
             </div>
             <?php if ($sector_ready): ?>
@@ -290,5 +322,6 @@ require __DIR__ . '/layout/header.php';
         <?php if ($check_age_total > 0): ?><p class="filter-folders-note"><?= e((string) $check_age_total) ?> resident<?= $check_age_total === 1 ? ' is' : 's are' ?> older than <?= e((string) RESIDENTS_MAX_AGE) ?> years, so the birth year was probably typed wrong. <a class="activity-detail-link" href="<?= e($folder_url(['age' => 'check', 'view' => 'age'])) ?>">Show <?= $check_age_total === 1 ? 'that profile' : 'those profiles' ?></a> and correct the birthdate.</p><?php endif; ?>
         <div id="resident-results" class="live-search-results"><?php $render_results(); ?></div>
     </section>
+<?php if ($can_manage && $archive_ready) require __DIR__ . '/layout/form_confirm_dialog.php'; ?>
 </main>
 <?php require __DIR__ . '/layout/footer.php'; ?></div></div>

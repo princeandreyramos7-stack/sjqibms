@@ -166,16 +166,20 @@ function dashboard_announcements(PDO $connection): array
     // Health Workers see only Health announcements (announcements.category), here as in the Announcements module.
     $health_only = has_role('health_worker') && (int) $connection->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'announcements' AND COLUMN_NAME = 'category'")->fetchColumn() === 1;
     $category = $health_only ? " AND category = 'health'" : '';
+    // Specific Residents (migration 20261217_announcement_recipients): the residents picked for it see it here too.
+    $selected_ready = (int) $connection->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'announcement_recipients'")->fetchColumn() === 1;
+    $picked = $selected_ready ? " OR (audience = 'selected_users' AND EXISTS (SELECT 1 FROM announcement_recipients ar INNER JOIN users ru ON ru.resident_id = ar.resident_id WHERE ar.announcement_id = announcements.id AND ru.id = :viewer_id))" : '';
     $publishedSql = "SELECT id, title, body, published_at, created_at
         FROM announcements
         WHERE status = 'published'$category
-        AND (audience IN ('public', 'all_residents'$staff)" . ($purok !== null ? " OR (audience = 'purok' AND target_purok = :target_purok)" : '') . ")
+        AND (audience IN ('public', 'all_residents'$staff)" . ($purok !== null ? " OR (audience = 'purok' AND target_purok = :target_purok)" : '') . "$picked)
         ORDER BY published_at DESC, id DESC
         LIMIT 3";
     $publishedStatement = $connection->prepare($publishedSql);
     if ($purok !== null) {
         $publishedStatement->bindValue(':target_purok', $purok, PDO::PARAM_STR);
     }
+    if ($selected_ready) $publishedStatement->bindValue(':viewer_id', (int) current_user()['id'], PDO::PARAM_INT);
     $publishedStatement->execute();
     $published = $publishedStatement->fetchAll();
 

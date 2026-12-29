@@ -22,6 +22,9 @@ function activity_definitions(): array
         'resident_updated'               => ['label' => 'updated a resident profile',             'module' => 'residents'],
         'resident_status_changed'        => ['label' => 'changed a resident status',              'module' => 'residents'],
         'resident_duplicate_override'    => ['label' => 'approved a duplicate-check override',    'module' => 'residents'],
+        'resident_archived'              => ['label' => 'archived a resident',                    'module' => 'residents'],
+        'resident_restored'              => ['label' => 'restored an archived resident',          'module' => 'residents'],
+        'resident_deleted'               => ['label' => 'permanently deleted an archived resident', 'module' => 'residents'],
         'resident_household_assigned'    => ['label' => 'assigned a resident to a household',     'module' => 'residents'],
         'resident_household_transferred' => ['label' => 'transferred a resident to a household',  'module' => 'residents'],
         'resident_household_removed'     => ['label' => 'removed a resident from a household',    'module' => 'residents'],
@@ -74,6 +77,7 @@ function activity_definitions(): array
         'account_created'                => ['label' => 'created a staff account',                'module' => 'users'],
         'account_updated'                => ['label' => 'updated a staff account',                'module' => 'users'],
         'account_status_changed'         => ['label' => 'changed an account status',              'module' => 'users'],
+        'admin_gate_code_changed'        => ['label' => 'changed the Officials Portal access code', 'module' => 'users'],
         // Resident Registrations (entity_type 'registration'; online Resident Portal sign-ups)
         'registration_approved'          => ['label' => 'approved an online resident registration', 'module' => 'registrations'],
         'registration_rejected'          => ['label' => 'rejected an online resident registration', 'module' => 'registrations'],

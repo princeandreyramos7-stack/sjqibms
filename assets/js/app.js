@@ -461,6 +461,7 @@ document.addEventListener('DOMContentLoaded', () => {
             publish: { heading: 'Publish this draft?', detail: 'Are you sure you want to publish this draft announcement? It will become visible to its authorized audience.', submit: 'Publish Announcement', danger: false },
             archive: { heading: 'Are you sure you want to archive this announcement?', detail: 'This announcement will be moved to the Archived tab and will no longer appear in the Published announcements list.', submit: 'Archive Announcement', danger: false },
             unarchive: { heading: 'Are you sure you want to unarchive this announcement?', detail: 'This announcement will be restored to its previous status and removed from the Archived tab.', submit: 'Unarchive Announcement', danger: false },
+            delete_draft: { heading: 'Delete this draft?', detail: 'This draft was never published, so no one has seen it. It will be permanently removed and cannot be undone.', submit: 'Delete Draft', danger: true },
             delete: { heading: 'Are you sure you want to permanently delete this announcement?', detail: 'This action cannot be undone. The announcement will be permanently removed.', submit: 'Delete Permanently', danger: true },
         };
         const confirmForm = confirmDialog.querySelector('form');

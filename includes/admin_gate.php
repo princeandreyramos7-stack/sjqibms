@@ -127,5 +127,56 @@ function admin_gate_reset_failures(): void
 function admin_gate_verify(string $code): bool
 {
     // password_verify is constant-time; the code format is checked first so malformed input never reaches it.
-    return preg_match('/^\d{6}$/', $code) === 1 && password_verify($code, ADMIN_GATE_CODE_HASH);
+    return preg_match('/^\d{6}$/', $code) === 1 && password_verify($code, admin_gate_code_hash());
+}
+
+// ── Access code set by the System Administrator (migration 20261217_system_settings) ──────────────────────────────
+// The code saved on profile.php → Change Access Code (system_settings 'admin_gate_code_hash') is used when it exists;
+// otherwise, and whenever the table is missing or the database cannot be read, the code in config/config.php is used.
+const ADMIN_GATE_SETTING_KEY = 'admin_gate_code_hash';
+
+function admin_gate_settings_ready(PDO $connection): bool
+{
+    static $ready = null;
+    if ($ready === null) $ready = (int) $connection->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'system_settings'")->fetchColumn() === 1;
+    return $ready;
+}
+
+// The saved code: ['hash', 'updated_at', 'updated_by_name'], or null while the code from config.php is in use.
+function admin_gate_saved_code(PDO $connection): ?array
+{
+    if (!admin_gate_settings_ready($connection)) return null;
+    $statement = $connection->prepare('SELECT s.setting_value AS hash, s.updated_at, u.name AS updated_by_name FROM system_settings s LEFT JOIN users u ON u.id = s.updated_by WHERE s.setting_key = :key LIMIT 1');
+    $statement->execute(['key' => ADMIN_GATE_SETTING_KEY]);
+    $row = $statement->fetch();
+    return is_array($row) && str_starts_with((string) $row['hash'], '$2y$') ? $row : null;
+}
+
+function admin_gate_code_hash(): string
+{
+    try {
+        require_once __DIR__ . '/../config/database.php';
+        $saved = admin_gate_saved_code(db());
+        if ($saved !== null) return (string) $saved['hash'];
+    } catch (Throwable) {
+        // Database unavailable: fall back to the code in config.php so the gate still works.
+    }
+    return ADMIN_GATE_CODE_HASH;
+}
+
+// Errors for a new code (6 digits, typed twice, not too easy to guess, not the code in use now), by field.
+function admin_gate_code_errors(string $code, string $confirm): array
+{
+    $errors = [];
+    if (preg_match('/^\d{6}$/', $code) !== 1) $errors['new_code'] = 'Enter exactly 6 digits (numbers only).';
+    elseif (count(array_unique(str_split($code))) === 1 || str_contains('0123456789', $code) || str_contains('9876543210', $code)) $errors['new_code'] = 'This code is too easy to guess. Avoid repeated digits (like 111111) and digits in order (like 123456).';
+    elseif (password_verify($code, admin_gate_code_hash())) $errors['new_code'] = 'This is already the current access code. Choose a different code.';
+    if (!isset($errors['new_code']) && $confirm !== $code) $errors['confirm_code'] = 'The two codes do not match.';
+    return $errors;
+}
+
+function admin_gate_save_code(PDO $connection, string $code, int $user_id): void
+{
+    $statement = $connection->prepare('INSERT INTO system_settings (setting_key, setting_value, updated_by) VALUES (:key, :value, :user) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_by = VALUES(updated_by), updated_at = CURRENT_TIMESTAMP');
+    $statement->execute(['key' => ADMIN_GATE_SETTING_KEY, 'value' => password_hash($code, PASSWORD_DEFAULT), 'user' => $user_id]);
 }

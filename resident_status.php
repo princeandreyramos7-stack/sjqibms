@@ -7,6 +7,7 @@ $connection = db();
 $id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
 $resident = $id ? residents_find($connection, $id) : null;
 if (!$resident) { http_response_code(404); exit('Resident not found.'); }
+if (($resident['archived_at'] ?? null) !== null) { flash('resident_error', 'This resident is archived. Restore the profile first.'); redirect('resident_view.php?id=' . $id); }
 $departed = ['moved', 'deceased'];
 $input = ['new_status' => '', 'reason' => '', 'effective_date' => date('Y-m-d'), 'reverified' => '', 'verification_details' => ''];
 $errors = [];
@@ -22,7 +23,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$locked || $locked['status'] !== (string) ($_POST['form_status'] ?? '')) throw new RuntimeException('This resident\'s status was changed by another action after you opened the form. Review the current status and try again.');
         $from = $locked['status'];
         $to = $input['new_status'];
-        if (!array_key_exists($to, residents_status_labels()) || $to === $from) $errors['new_status'] = 'Select a new status different from the current status.';
+        if (!array_key_exists($to, residents_status_targets($from))) $errors['new_status'] = 'Select one of the listed new statuses.';
         if (mb_strlen($input['reason']) < 10 || mb_strlen($input['reason']) > 500) $errors['reason'] = 'Enter a reason of 10 to 500 characters.';
         $effective = null;
         if (in_array($to, $departed, true)) {
@@ -115,7 +116,7 @@ require __DIR__ . '/layout/header.php';
             <legend>Status Change</legend>
             <div class="resident-grid">
                 <div><span class="form-label d-block">Current status</span><p class="resident-static"><?= residents_status_badge($resident['status']) ?></p></div>
-                <div><label class="form-label" for="new_status">New status</label><select class="form-select<?= $field_class('new_status') ?>" id="new_status" name="new_status" required data-status-select><option value="">Select new status</option><?php foreach (residents_status_labels() as $value => $label): if ($value === $resident['status']) continue; ?><option value="<?= e($value) ?>" <?= $input['new_status'] === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select><?= $field_error('new_status') ?><?php if ($head_block_household): ?><a class="activity-detail-link" href="household_view.php?id=<?= e((string) $head_block_household) ?>">Open the household (Transfer Head Role or Close Household)</a><?php endif; ?></div>
+                <div><label class="form-label" for="new_status">New status</label><select class="form-select<?= $field_class('new_status') ?>" id="new_status" name="new_status" required data-status-select><option value="">Select new status</option><?php foreach (residents_status_targets((string) $resident['status']) as $value => $label): ?><option value="<?= e($value) ?>" <?= $input['new_status'] === $value ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select><?= $field_error('new_status') ?><?php if ($head_block_household): ?><a class="activity-detail-link" href="household_view.php?id=<?= e((string) $head_block_household) ?>">Open the household (Transfer Head Role or Close Household)</a><?php endif; ?></div>
                 <div class="resident-grid-full"><label class="form-label" for="reason">Reason</label><textarea class="form-control<?= $field_class('reason') ?>" id="reason" name="reason" rows="3" minlength="10" maxlength="500" required><?= e($input['reason']) ?></textarea><?= $field_error('reason') ?></div>
             </div>
         </fieldset>

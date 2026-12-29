@@ -6,6 +6,7 @@ $connection = db();
 $id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
 $resident = $id ? residents_find($connection, $id) : null;
 if (!$resident) { http_response_code(404); exit('Resident not found.'); }
+if (($resident['archived_at'] ?? null) !== null) { flash('resident_error', 'This resident is archived. Restore the profile first.'); redirect('resident_view.php?id=' . $id); }
 $assignable_statuses = ['active', 'pending'];
 // Household Management links here with ?household_id= to pre-select a destination; the choice is still validated and confirmed as usual.
 $preselected_household = filter_var($_GET['household_id'] ?? null, FILTER_VALIDATE_INT) ?: null;

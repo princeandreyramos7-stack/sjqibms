@@ -7,6 +7,7 @@ $connection = db();
 $id = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT) ?: null;
 $record = $id ? residents_find($connection, $id) : null;
 if ($id && !$record) { http_response_code(404); exit('Resident not found.'); }
+if ($record && ($record['archived_at'] ?? null) !== null) { flash('resident_error', 'This resident is archived. Restore the profile first.'); redirect('resident_view.php?id=' . $id); }
 $is_edit = $record !== null;
 $identity_fields = ['first_name', 'middle_name', 'last_name', 'suffix', 'birth_date'];
 $profile_fields = ['first_name', 'middle_name', 'last_name', 'suffix', 'birth_date', 'sex', 'civil_status', 'contact_number', 'address', 'purok'];
@@ -229,7 +230,7 @@ require __DIR__ . '/layout/header.php';
                 <?php if ($residency_ready): ?>
                     <div><label class="form-label" for="years_of_residency">Years of residency</label><input class="form-control<?= $field_class('years_of_residency') ?>" type="number" id="years_of_residency" name="years_of_residency" min="0" max="120" step="1" inputmode="numeric" value="<?= e($residency['input']) ?>" placeholder="e.g. 28" aria-describedby="years_of_residency_help"><div class="form-text" id="years_of_residency_help">How many years the resident has lived in Barangay San Jose. Updates automatically every year. Shown on the Barangay Clearance.</div><?= $field_error('years_of_residency') ?></div>
                 <?php endif; ?>
-                <div class="resident-grid-full"><label class="form-label" for="address">Address <span class="resident-required" aria-hidden="true">*</span></label><textarea class="form-control<?= $field_class('address') ?>" id="address" name="address" rows="2" maxlength="500" required><?= e($values['address']) ?></textarea><?= $field_error('address') ?></div>
+                <div class="resident-grid-full"><label class="form-label" for="address">Address</label><textarea class="form-control<?= $field_class('address') ?>" id="address" name="address" rows="2" maxlength="500" placeholder="House no., street / sitio (optional)" aria-describedby="address_help"><?= e($values['address']) ?></textarea><div class="form-text" id="address_help">Optional. Left blank, it is saved as the Purok with San Jose, Quirino, Isabela.</div><?= $field_error('address') ?></div>
             </div>
         </fieldset>
 

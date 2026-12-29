@@ -42,6 +42,86 @@ function residents_status_labels(): array
     return ['active' => 'Active', 'pending' => 'Pending', 'inactive' => 'Inactive', 'moved' => 'Moved', 'deceased' => 'Deceased'];
 }
 
+// The statuses Change Resident Status offers from the current one. Pending is only for a new profile waiting for
+// verification, so a verified resident is never put back to Pending (an Active resident can become Inactive, Moved or
+// Deceased). A Pending profile can still be given any of the other statuses.
+function residents_status_targets(string $from): array
+{
+    $targets = residents_status_labels();
+    unset($targets[$from], $targets['pending']);
+    return $targets;
+}
+
+// ── Archive / Delete (migration 20261217_residents_archive) ────────────────────
+// A resident who is no longer Active (Inactive, Moved, Deceased) or a Pending profile that will not be approved can be
+// archived: hidden from the Residents list (Status: Archived) and restorable. The Secretary and the System Administrator
+// archive and restore; only the System Administrator deletes, and only an archived resident with no records anywhere
+// (owner's decision, 2026-12-17). Before the migration is run, none of this is offered.
+function residents_archive_ready(PDO $connection): bool
+{
+    static $ready = null;
+    if ($ready === null) $ready = (int) $connection->query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'residents' AND COLUMN_NAME IN ('archived_at', 'archived_by', 'archive_reason')")->fetchColumn() === 3;
+    return $ready;
+}
+
+// Statuses that can be archived. An Active resident gets a status first (Change Status), which also handles the household.
+function residents_archivable_statuses(): array
+{
+    return ['inactive', 'moved', 'deceased', 'pending'];
+}
+
+function residents_can_delete(): bool
+{
+    return residents_can_manage() && has_role('super_admin');
+}
+
+// Why an archived resident cannot be deleted: the modules that still have records of the resident (empty = can be
+// deleted). Health records are only called "other records", so their existence is not shown outside Health.
+// Household membership history and sector tags are removed with the resident; registration applications and household
+// member requests are kept without the link.
+function residents_delete_blockers(PDO $connection, int $id): array
+{
+    $checks = [
+        ['document_requests', 'resident_id', 'Documents'],
+        ['assistance_distributions', 'resident_id', 'Relief & Assistance'],
+        ['drr_relief_distributions', 'resident_id', 'Relief & Assistance'],
+        ['drr_evacuations', 'resident_id', 'Disaster Management (evacuation)'],
+        ['drr_evacuee_members', 'resident_id', 'Disaster Management (evacuation)'],
+        ['drr_contacts', 'resident_id', 'BDRRMC & Hotlines'],
+        ['finance_transactions', 'resident_id', 'Financial Management'],
+        ['complaint_cases', 'complainant_resident_id', 'Blotter & Complaints'],
+        ['complaint_cases', 'respondent_resident_id', 'Blotter & Complaints'],
+        ['case_persons', 'resident_id', 'Blotter & Complaints'],
+        ['case_hearing_participants', 'resident_id', 'Blotter & Complaints'],
+        ['inventory_borrow_slips', 'resident_id', 'Inventory (borrowed items)'],
+        ['households', 'household_head_resident_id', 'Household Head of a household'],
+        ['users', 'resident_id', 'a login account'],
+        ['health_records', 'resident_id', 'other records'],
+        ['health_immunizations', 'resident_id', 'other records'],
+        ['health_nutrition', 'resident_id', 'other records'],
+        ['health_pregnancies', 'resident_id', 'other records'],
+        ['health_chronic_cases', 'resident_id', 'other records'],
+    ];
+    $existing = $connection->query('SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()')->fetchAll(PDO::FETCH_GROUP | PDO::FETCH_COLUMN);
+    $found = [];
+    foreach ($checks as [$table, $column, $label]) {
+        if (isset($found[$label]) || !in_array($column, $existing[$table] ?? [], true)) continue;
+        // Table and column names come from the fixed list above, never from input.
+        $statement = $connection->prepare("SELECT 1 FROM `$table` WHERE `$column` = :id LIMIT 1");
+        $statement->execute(['id' => $id]);
+        if ($statement->fetchColumn()) $found[$label] = true;
+    }
+    return array_keys($found);
+}
+
+// "Documents, Relief & Assistance and a login account".
+function residents_join_labels(array $labels): string
+{
+    if (count($labels) < 2) return implode('', $labels);
+    $last = array_pop($labels);
+    return implode(', ', $labels) . ' and ' . $last;
+}
+
 // Statuses whose linked login account is suspended (they no longer live in the barangay or are not current residents).
 function residents_no_login_statuses(): array
 {
@@ -259,9 +339,12 @@ function residents_validate(array $input, ?array $existing = null): array
     if ($values['contact_number'] !== '' && !preg_match('/^09\d{9}$/', $values['contact_number'])) {
         $errors['contact_number'] = 'Enter an 11-digit mobile number starting with 09, numbers only (for example 09171234567).';
     }
-    if ($values['address'] === '') $errors['address'] = 'Address is required.';
-    elseif (mb_strlen($values['address']) > 500) $errors['address'] = 'Address must not exceed 500 characters.';
     if (($purok_error = residents_purok_error($values['purok'], $existing['purok'] ?? null)) !== null) $errors['purok'] = $purok_error;
+    // Address is optional (every resident lives in the barangay): left blank, it becomes "Purok 2, San Jose, Quirino,
+    // Isabela" from the Purok, so documents still print a full address.
+    if ($values['address'] === '') {
+        if ($purok_error === null && $values['purok'] !== '') $values['address'] = residents_default_address($values['purok']);
+    } elseif (mb_strlen($values['address']) > 500) $errors['address'] = 'Address must not exceed 500 characters.';
 
     foreach (['middle_name', 'suffix', 'birth_date', 'sex', 'civil_status', 'contact_number'] as $nullable) {
         if ($values[$nullable] === '') $values[$nullable] = null;
@@ -352,6 +435,7 @@ function residents_find(PDO $connection, int $id, bool $lock = false): ?array
 {
     $residency = residents_residency_ready($connection) ? ' residency_start_year,' : '';
     $residency .= residents_sector_ready($connection) ? ' is_pwd, is_solo_parent,' : '';
+    $residency .= residents_archive_ready($connection) ? ' archived_at, archived_by, archive_reason,' : '';
     $statement = $connection->prepare('SELECT id, user_id, first_name, middle_name, last_name, suffix, birth_date, sex, civil_status, contact_number, address, purok,' . $residency . ' status, created_at, updated_at FROM residents WHERE id = :id LIMIT 1' . ($lock ? ' FOR UPDATE' : ''));
     $statement->execute(['id' => $id]);
     $row = $statement->fetch();
@@ -444,6 +528,13 @@ function residents_purok_options(): array
 }
 
 // The name of a stored Purok code (archived Puroks keep their name); older free-text values are shown as recorded.
+// The address used when none is typed: "Purok 2, San Jose, Quirino, Isabela".
+function residents_default_address(string $purok): string
+{
+    require_once __DIR__ . '/../config/site.php';
+    return residents_purok_label($purok) . ', ' . preg_replace('/^Barangay\s+/i', '', BARANGAY_NAME) . ', ' . BARANGAY_LOCATION;
+}
+
 function residents_purok_label(?string $purok): string
 {
     $purok = (string) $purok;

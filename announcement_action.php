@@ -4,12 +4,12 @@ require_once __DIR__ . '/includes/announcements.php';
 require_once __DIR__ . '/includes/sms.php';
 announcements_require_manage();
 if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !verify_csrf_token($_POST['csrf_token'] ?? null)) { http_response_code(400); exit('Invalid request.'); }
-$id = filter_var($_POST['id'] ?? null, FILTER_VALIDATE_INT); $action = (string) ($_POST['action'] ?? ''); if (!$id || !in_array($action, ['publish', 'archive', 'unarchive', 'delete'], true)) { http_response_code(400); exit('Invalid request.'); }
+$id = filter_var($_POST['id'] ?? null, FILTER_VALIDATE_INT); $action = (string) ($_POST['action'] ?? ''); if (!$id || !in_array($action, ['publish', 'archive', 'unarchive', 'delete', 'delete_draft'], true)) { http_response_code(400); exit('Invalid request.'); }
 $connection = db();
 // Confirmed list actions. The row is locked and its status re-read inside the transaction, so a confirmation opened on a stale page cannot perform a transition that is no longer valid.
 // Every outcome redirects (Post/Redirect/Get) with a flash message, so refreshing the destination never repeats the action.
-$required_status = ['publish' => 'draft', 'archive' => 'published', 'unarchive' => 'archived', 'delete' => 'archived'][$action];
-$return_tab = ['publish' => 'drafts', 'archive' => 'published', 'unarchive' => 'archived', 'delete' => 'archived'][$action];
+$required_status = ['publish' => 'draft', 'archive' => 'published', 'unarchive' => 'archived', 'delete' => 'archived', 'delete_draft' => 'draft'][$action];
+$return_tab = ['publish' => 'drafts', 'archive' => 'published', 'unarchive' => 'archived', 'delete' => 'archived', 'delete_draft' => 'drafts'][$action];
 $fail = static function (string $message) use ($connection, $return_tab): never { if ($connection->inTransaction()) $connection->rollBack(); flash('announcement_error', $message); redirect('announcements.php?tab=' . $return_tab); };
 try {
     $connection->beginTransaction();
@@ -18,7 +18,7 @@ try {
     // Health Workers act only on Health announcements, whatever the posted ID.
     if (announcements_health_only() && ($record['category'] ?? 'general') !== 'health') $fail('This announcement is no longer available for that action. The list has been refreshed.');
     if ($action === 'publish') {
-        if (announcements_validate($record)['errors'] !== []) $fail('This draft cannot be published because its content is incomplete. Edit the draft and try again.');
+        if (announcements_validate($record, announcements_selectable_audiences($connection, $record['audience']), $record['target_purok'] ?? null)['errors'] !== []) $fail('This draft cannot be published because its content is incomplete. Edit the draft and try again.');
         $update = $connection->prepare("UPDATE announcements SET status = 'published', published_at = :published_at WHERE id = :id AND status = 'draft'"); $update->execute(['published_at' => date('Y-m-d H:i:s'), 'id' => $id]);
         if ($update->rowCount() !== 1) $fail('The announcement could not be published.');
         $record['status'] = 'published';
@@ -40,6 +40,13 @@ try {
         announcements_history($connection, $id, $restore === 'published' ? 'published' : 'unpublished', 'archived', $restore, 'Unarchived');
         announcements_audit($connection, $id, 'announcement_unarchived', ['restored_status' => $restore]);
         $message = 'Announcement unarchived successfully.';
+    } elseif ($action === 'delete_draft') {
+        // A draft was never published, so no one has seen it: it may be deleted straight away (owner's decision, 2026-12-17).
+        // The audit entry keeps the title; history, notifications and picked residents cascade by schema design.
+        announcements_audit($connection, $id, 'announcement_deleted', ['title' => $record['title'], 'status' => 'draft']);
+        $delete = $connection->prepare("DELETE FROM announcements WHERE id = :id AND status = 'draft'"); $delete->execute(['id' => $id]);
+        if ($delete->rowCount() !== 1) $fail('The draft could not be deleted.');
+        $message = 'Draft deleted successfully.';
     } else {
         // audit_logs has no foreign key to announcements, so this entry outlives the row; announcement_history and announcement_notifications rows cascade by schema design.
         announcements_audit($connection, $id, 'announcement_deleted', ['title' => $record['title'], 'status' => 'archived', 'published_at' => $record['published_at']]);
